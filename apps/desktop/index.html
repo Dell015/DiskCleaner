@@ -166,9 +166,16 @@
         <p class="quiet">A summary page (sizes, which app owns what, what can go; never what is inside your files) kept in Rhizome's own folder, for you and, if you allow it below, your AI assistant.</p>
       </fieldset>
       <fieldset id="aiBox"><legend>AI assistant</legend>
-        <p class="quiet">Ask your own AI about your disk: "is this safe to delete?", "what breaks if I move this?", "which apps don't I use?". It reads the latest scan report; it can never delete or move anything. No account or API key needed in Rhizome.</p>
+        <p class="quiet">Ask your own AI about your disk: "is this safe to delete?", "what breaks if I move this?", "which apps don't I use?". It can never delete or move anything and never sees what is inside your files. No account or API key needed in Rhizome.</p>
         <div id="aiDesktop">
           <label class="opt"><input type="checkbox" id="aiAccess"> Let my AI assistant read my latest scan</label>
+          <div class="ai-scope" role="radiogroup" aria-label="What your AI may see">
+            <label class="opt"><input type="radio" name="aiScope" value="summary"> Summary only (recommended)</label>
+            <p class="quiet">The scan report and Rhizome's lists: where the space goes, the biggest folders, what can go, your apps. Your AI cannot look inside folders or search.</p>
+            <label class="opt"><input type="radio" name="aiScope" value="everything"> Everything in the scan</label>
+            <p class="quiet">Your AI can also look in any folder and search: it sees the names, places, sizes and dates of everything scanned.</p>
+          </div>
+          <p class="quiet">Your Windows user name is hidden from your AI. Your AI app sends what it reads to the company that runs it.</p>
           <details class="ai-setup">
             <summary>Connect Claude Desktop, Claude Code or another MCP app</summary>
             <p class="quiet">Claude Desktop: Settings, Developer, Edit Config, then add this inside "mcpServers" and restart Claude:</p>

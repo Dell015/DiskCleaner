@@ -38,8 +38,12 @@ export async function startScan(path: string, allowDriveRoot: boolean, choices: 
   await invoke("start_scan", { options: { path, allowDriveRoot, withApps: true, ...choices }, onEvent: channel });
 }
 
+/** How much of the scan the AI may see (D149). */
+export type AiScope = "summary" | "everything";
+
 export interface AiStatus {
   enabled: boolean;
+  scope: AiScope;
   folder: string;
   report_time: number | null;
   program: string;
@@ -52,6 +56,10 @@ export async function aiStatus(): Promise<AiStatus> {
 
 export async function setAiAccess(enabled: boolean): Promise<void> {
   await invoke("set_ai_access", { enabled });
+}
+
+export async function setAiScope(scope: AiScope): Promise<void> {
+  await invoke("set_ai_scope", { scope });
 }
 
 /** The latest scan report (Markdown), to paste into any AI chat. */

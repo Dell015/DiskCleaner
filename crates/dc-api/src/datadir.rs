@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::inspect::Inspector;
+use crate::mcp::Scope;
 
 /// The app's identifier (the folder name, as the desktop app's settings use).
 pub const APP_ID: &str = "io.github.dell015.diskcleaner";
@@ -51,14 +52,17 @@ pub fn default_dir() -> Option<PathBuf> {
     base.map(|b| b.join(APP_ID))
 }
 
-/// Whether AI assistants may read the scan.
+/// Whether AI assistants may read the scan, and how much of it.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Access {
     /// Switched on in DiskCleaner's settings.
     pub enabled: bool,
+    /// How much the AI may see; "Summary only" when the file predates the choice (D149).
+    #[serde(default)]
+    pub scope: Scope,
 }
 
-/// Read the access setting (off when missing or unreadable: fail closed).
+/// Read the access setting (off, Summary only, when missing or unreadable: fail closed).
 #[must_use]
 pub fn access(dir: &Path) -> Access {
     fs::read_to_string(dir.join(ACCESS))
@@ -67,12 +71,33 @@ pub fn access(dir: &Path) -> Access {
         .unwrap_or_default()
 }
 
-/// Write the access setting.
-pub fn set_access(dir: &Path, enabled: bool) -> std::io::Result<()> {
+fn write_access(dir: &Path, access: Access) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     fs::write(
         dir.join(ACCESS),
-        serde_json::to_string(&Access { enabled }).unwrap_or_default(),
+        serde_json::to_string(&access).unwrap_or_default(),
+    )
+}
+
+/// Switch AI access on or off (the chosen scope is kept).
+pub fn set_access(dir: &Path, enabled: bool) -> std::io::Result<()> {
+    write_access(
+        dir,
+        Access {
+            enabled,
+            ..access(dir)
+        },
+    )
+}
+
+/// Choose how much the AI may see (on or off is kept).
+pub fn set_scope(dir: &Path, scope: Scope) -> std::io::Result<()> {
+    write_access(
+        dir,
+        Access {
+            scope,
+            ..access(dir)
+        },
     )
 }
 
@@ -163,6 +188,16 @@ impl crate::mcp::Source for FolderSource {
         })?);
         self.cached = Some((modified, Arc::clone(&ins)));
         Ok(ins)
+    }
+
+    fn scope(&mut self) -> Scope {
+        access(&self.dir).scope
+    }
+
+    fn home(&self) -> Option<String> {
+        // The AI app starts this program as the same Windows user, so this is their folder.
+        let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        std::env::var(var).ok().filter(|h| !h.trim().is_empty())
     }
 
     fn log(&mut self, tool: &str, args: &Value, ok: bool) {

@@ -719,6 +719,8 @@ async fn app_icons(locations: Vec<String>) -> Result<Vec<Option<String>>, String
 struct AiStatus {
     /// AI assistants may read the latest scan.
     enabled: bool,
+    /// How much of it: "summary" (the default) or "everything" (D149).
+    scope: dc_api::mcp::Scope,
     /// DiskCleaner's data folder.
     folder: String,
     /// When the latest report was written (Unix seconds), if there is one.
@@ -738,8 +740,10 @@ fn ai_status() -> Result<AiStatus, String> {
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs());
+    let access = dc_api::datadir::access(&dir);
     Ok(AiStatus {
-        enabled: dc_api::datadir::access(&dir).enabled,
+        enabled: access.enabled,
+        scope: access.scope,
         folder: dir.to_string_lossy().into_owned(),
         report_time,
         program: std::env::current_exe()
@@ -754,6 +758,14 @@ fn ai_status() -> Result<AiStatus, String> {
 fn set_ai_access(enabled: bool) -> Result<(), String> {
     let dir = dc_api::datadir::default_dir().ok_or("no data folder")?;
     dc_api::datadir::set_access(&dir, enabled).map_err(|e| e.to_string())
+}
+
+/// Choose how much of the latest scan AI assistants may see. Anything but "summary" or
+/// "everything" is refused before it gets here (the page cannot widen access by mistake).
+#[tauri::command]
+fn set_ai_scope(scope: dc_api::mcp::Scope) -> Result<(), String> {
+    let dir = dc_api::datadir::default_dir().ok_or("no data folder")?;
+    dc_api::datadir::set_scope(&dir, scope).map_err(|e| e.to_string())
 }
 
 /// The latest scan report (Markdown), to copy into any AI chat.
@@ -970,6 +982,7 @@ fn main() {
             cancel_dupes,
             ai_status,
             set_ai_access,
+            set_ai_scope,
             latest_report,
             app_icons,
             cleaning::cleaning_available,

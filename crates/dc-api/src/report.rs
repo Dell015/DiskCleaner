@@ -186,7 +186,7 @@ pub fn markdown(ins: &Inspector) -> String {
 
     let _ = writeln!(
         out,
-        "\n## Asking an AI assistant about this scan\n\nPaste this report into any AI chat, or connect an assistant that supports MCP (Claude Desktop, Claude Code and others) to Rhizome: it can then look up any folder, explain verdicts and say what deleting or moving something would do. The assistant can only read; removing things always happens in Rhizome, after you confirm."
+        "\n## Asking an AI assistant about this scan\n\nPaste this report into any AI chat, or connect an assistant that supports MCP (Claude Desktop, Claude Code and others) to Rhizome: it can then explain verdicts and say what deleting or moving something would do (and look up any folder, if you allow \"Everything in the scan\" in Rhizome's Settings). The assistant can only read; removing things always happens in Rhizome, after you confirm."
     );
     out
 }
