@@ -142,6 +142,9 @@ impl MoveOps for T {
         }
         Ok(())
     }
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        RealOps.remove_empty_dir(path)
+    }
     fn open_alone(&self, file: &Path) -> io::Result<()> {
         if self
             .busy

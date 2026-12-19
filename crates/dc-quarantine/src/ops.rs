@@ -125,6 +125,8 @@ pub trait MoveOps: Ops {
     fn read_link(&self, link: &Path) -> io::Result<Option<PathBuf>>;
     /// Remove the link at `link` (never what it points to). Callers check its target first.
     fn remove_link(&self, link: &Path) -> io::Result<()>;
+    /// Remove an empty, real folder (never a link, never a folder with anything in it).
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()>;
     /// Can this file be opened by Rhizome alone right now? `Err` with "in use" (a sharing
     /// violation) when a program has it open. Read access only; nothing is changed.
     fn open_alone(&self, file: &Path) -> io::Result<()>;
@@ -205,6 +207,18 @@ impl MoveOps for RealOps {
         {
             fs::remove_file(link)
         }
+    }
+
+    fn remove_empty_dir(&self, path: &Path) -> io::Result<()> {
+        let meta = fs::symlink_metadata(path)?;
+        if crate::check::is_link(&meta) || !meta.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it is not a plain folder (nothing was removed)",
+            ));
+        }
+        // RemoveDirectoryW / rmdir refuse a folder that is not empty.
+        fs::remove_dir(path)
     }
 
     fn open_alone(&self, file: &Path) -> io::Result<()> {

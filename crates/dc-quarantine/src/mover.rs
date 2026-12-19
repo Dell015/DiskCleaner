@@ -483,6 +483,32 @@ fn entries(root: &Path) -> Result<Vec<(PathBuf, bool)>, String> {
     Ok(out)
 }
 
+/// What a folder holds right now: every entry, and each file's length and last change.
+/// Taken before copying and again right before the step that cannot be undone, so a change made
+/// after a file was compared (an updater, the app started from its shortcut) stops the move.
+type Print = Vec<(String, bool, u64, Option<std::time::SystemTime>)>;
+
+fn fingerprint(root: &Path) -> Result<Print, String> {
+    let mut out = Vec::new();
+    for (rel, is_dir) in entries(root)? {
+        let m = fs::symlink_metadata(root.join(&rel))
+            .map_err(|e| format!("{} cannot be read ({e})", rel.display()))?;
+        let (len, when) = if is_dir {
+            (0, None)
+        } else {
+            (m.len(), m.modified().ok())
+        };
+        out.push((same_key(&rel), is_dir, len, when));
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// A real folder with nothing in it (what an interrupted `make_junction` leaves).
+fn is_empty_real_dir(path: &Path) -> bool {
+    is_real_dir(path) && fs::read_dir(path).is_ok_and(|mut r| r.next().is_none())
+}
+
 fn in_use(e: &io::Error) -> bool {
     matches!(e.raw_os_error(), Some(32 | 33) if cfg!(windows))
         || e.kind() == io::ErrorKind::ResourceBusy
@@ -911,6 +937,10 @@ impl<'a> Mover<'a> {
             Err(why)
         };
         // 1. Copy, then compare every byte.
+        let print = match fingerprint(&req.source) {
+            Ok(p) => p,
+            Err(why) => return fail(format!("the copy failed: {why}"), &[&partial]),
+        };
         if let Err(why) = self.copy_tree(&req.source, &partial, plan.bytes, &mut progress) {
             return fail(format!("the copy failed: {why}"), &[&partial]);
         }
@@ -939,7 +969,18 @@ impl<'a> Mover<'a> {
         if let Err(e) = self.write(&id, &Line::Named) {
             return fail(e, &[&req.dest]);
         }
-        // 3. The original waits in its drive's holding folder.
+        // 3. The original waits in its drive's holding folder. Nothing in it may have changed
+        // since the copy started (a file compared early could have been written since).
+        if fingerprint(&req.source).ok().as_ref() != Some(&print) {
+            return fail(
+                format!(
+                    "{} changed while it was being copied. Close {} and anything that updates it, then try again",
+                    req.source.display(),
+                    req.app
+                ),
+                &[&req.dest],
+            );
+        }
         if let Err(e) = self.write(&id, &Line::Hold) {
             return fail(e, &[&req.dest]);
         }
@@ -1177,7 +1218,7 @@ impl<'a> Mover<'a> {
             return Err(why);
         }
         self.write(id, &Line::Returned)?;
-        self.after_back(info)
+        self.after_back(info, None)
     }
 
     fn back_from_done(
@@ -1247,11 +1288,22 @@ impl<'a> Mover<'a> {
             let _ = self.write(id, &Line::BackFailed { why: why.clone() });
             Err(why)
         };
+        let print = match fingerprint(&info.dest) {
+            Ok(p) => p,
+            Err(why) => return stop(format!("the copy back failed: {why}")),
+        };
         if let Err(why) = self.copy_tree(&info.dest, &partial, size, progress) {
             return stop(format!("the copy back failed: {why}"));
         }
         if let Err(why) = Self::same_tree(&info.dest, &partial, size, progress) {
             return stop(format!("the copy back is not the same: {why}"));
+        }
+        if fingerprint(&info.dest).ok().as_ref() != Some(&print) {
+            return stop(format!(
+                "{} changed while it was being copied back. Close {} and try again",
+                info.dest.display(),
+                info.app
+            ));
         }
         if let Err(e) = self.write(id, &Line::BackVerified) {
             return stop(e);
@@ -1278,12 +1330,36 @@ impl<'a> Mover<'a> {
             return stop(why);
         }
         self.write(id, &Line::Returned)?;
-        self.after_back(info)
+        self.after_back(info, Some(&print))
     }
 
-    /// The app is back at the old place: delete the copy on the other drive.
-    fn after_back(&self, info: &MoveInfo) -> Result<MoveInfo, String> {
+    /// The app is back at the old place: delete the copy on the other drive. With `print`, that
+    /// copy is kept if it changed after it was copied back (nothing written to it is lost).
+    fn after_back(&self, info: &MoveInfo, print: Option<&Print>) -> Result<MoveInfo, String> {
+        // The original must have left the holding folder: move-<id> is deleted below as a whole,
+        // and the copy on the other drive may be the only other one.
+        if fs::symlink_metadata(&info.held).is_ok() {
+            return Err(format!(
+                "the original is still in {}; nothing was deleted",
+                info.held.display()
+            ));
+        }
         self.write(&info.id, &Line::MovedBack)?;
+        if let Some(p) = print {
+            if fingerprint(&info.dest).ok().as_ref() != Some(p) {
+                let why = "it changed while the app was being moved back, so it was kept; copy anything new from it, then delete it".to_owned();
+                let _ = self.write(
+                    &info.id,
+                    &Line::DiscardFailed {
+                        what: info.dest.clone(),
+                        why,
+                    },
+                );
+                return self
+                    .info(&info.id)
+                    .ok_or_else(|| "the move's journal cannot be read".to_owned());
+            }
+        }
         if let Err(e) = self.discard(&info.id, &info.dest, "new") {
             self.e.log(
                 "note",
@@ -1351,8 +1427,19 @@ impl<'a> Mover<'a> {
 
     fn recover_forward(&self, seen: &Seen, info: &MoveInfo) -> Result<String, String> {
         let id = &info.id;
-        let src_there = fs::symlink_metadata(&info.source).is_ok_and(|m| !check::is_link(&m));
         let held_there = is_real_dir(&info.held);
+        // make_junction makes an empty folder, then turns it into a link: a crash in between
+        // leaves the empty folder. It is not the app; take it away (only an empty folder goes).
+        if held_there && seen.has("link") && is_empty_real_dir(&info.source) {
+            self.ops.remove_empty_dir(&info.source).map_err(|e| {
+                format!(
+                    "{} could not be cleared: {}",
+                    info.source.display(),
+                    plain(&e)
+                )
+            })?;
+        }
+        let src_there = fs::symlink_metadata(&info.source).is_ok_and(|m| !check::is_link(&m));
         if seen.has("hold") && held_there && !src_there {
             // The original was moved aside.
             if !info.link {
@@ -1377,7 +1464,16 @@ impl<'a> Mover<'a> {
                 .map_err(|e| format!("the original could not be put back: {}", plain(&e)))?;
             self.write(id, &Line::Returned)?;
         }
-        // The original must be in its place before any copy is deleted.
+        // The original must be in its place, and no longer in the holding folder, before any
+        // copy is deleted: a folder someone else put at the old path is not the app.
+        if is_real_dir(&info.held) {
+            return Err(format!(
+                "something Rhizome did not put there is at {}; the original is in {} and the copy at {}. Nothing was deleted",
+                info.source.display(),
+                info.held.display(),
+                info.dest.display()
+            ));
+        }
         if !is_real_dir(&info.source) {
             return Err(format!(
                 "the app is not at {} and not in the holding folder; nothing was deleted. The copy is at {}",
@@ -1407,28 +1503,39 @@ impl<'a> Mover<'a> {
             self.write(id, &Line::BackFailed { why: why.clone() })?;
             return Ok(why);
         }
-        // Go on with moving back (the person asked for it).
-        if info.link && self.our_link(info) {
+        // Go on with moving back (the person asked for it). First make sure what goes back is
+        // there: the link is never removed with nothing to put in its place.
+        let from = if from_done {
+            seen.back_partial
+                .clone()
+                .ok_or("the copy back is not recorded; nothing was changed")?
+        } else {
+            info.held.clone()
+        };
+        let ours = info.link && self.our_link(info);
+        let empty_old = fs::symlink_metadata(&info.source).is_err();
+        if (ours || empty_old) && !is_real_dir(&from) {
+            return Err(format!(
+                "{} is missing, so nothing was changed; the app still runs from {}",
+                from.display(),
+                info.dest.display()
+            ));
+        }
+        if !ours && !empty_old && is_real_dir(&from) {
+            return Err(format!(
+                "something Rhizome did not put there is at {}; the app is at {} and {} is kept. Nothing was deleted",
+                info.source.display(),
+                info.dest.display(),
+                from.display()
+            ));
+        }
+        if ours {
             self.ops
                 .remove_link(&info.source)
                 .map_err(|e| format!("the link could not be removed: {}", plain(&e)))?;
             self.write(id, &Line::Unlinked)?;
         }
         if fs::symlink_metadata(&info.source).is_err() {
-            let from = if from_done {
-                seen.back_partial
-                    .clone()
-                    .ok_or("the copy back is not recorded")?
-            } else {
-                info.held.clone()
-            };
-            if !is_real_dir(&from) {
-                return Err(format!(
-                    "neither the app nor its copy is at the old place, and {} is missing; the app is at {}",
-                    from.display(),
-                    info.dest.display()
-                ));
-            }
             self.ops
                 .rename(&from, &info.source)
                 .map_err(|e| format!("it could not be put back: {}", plain(&e)))?;
@@ -1437,7 +1544,7 @@ impl<'a> Mover<'a> {
         if !is_real_dir(&info.source) {
             return Err(format!("{} is not a real folder", info.source.display()));
         }
-        self.after_back(info)?;
+        self.after_back(info, None)?;
         Ok("finished moving it back".into())
     }
 }
