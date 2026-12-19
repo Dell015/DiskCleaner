@@ -85,6 +85,18 @@ pub fn inside(inner: &Path, outer: &Path) -> bool {
 /// The item's facts, or why it cannot be moved. Links anywhere (the item itself, a folder above
 /// it, or anything inside) refuse it.
 pub fn look(path: &Path) -> Result<Facts, String> {
+    look_guarded(path, &|_| None)
+}
+
+/// Like [`look`], and every entry inside a folder is also asked `refuse_inside` (the protected
+/// list). A folder that is allowed on its own must not carry a protected place with it: a `.git`
+/// repository or a virtual disk inside an old data folder refuses the whole folder (QA Q1).
+/// Safe to check on the text of each path: the walk refuses links, so every entry is where its
+/// path says.
+pub fn look_guarded(
+    path: &Path,
+    refuse_inside: &dyn Fn(&Path) -> Option<String>,
+) -> Result<Facts, String> {
     if !path.is_absolute() || path.parent().is_none() {
         return Err("it is not a full path below a drive".to_owned());
     }
@@ -127,6 +139,12 @@ pub fn look(path: &Path) -> Result<Facts, String> {
             if is_link(&m) {
                 return Err(format!(
                     "it contains a link or cloud-only file ({})",
+                    entry.path().display()
+                ));
+            }
+            if let Some(why) = refuse_inside(&entry.path()) {
+                return Err(format!(
+                    "something inside it is protected ({}): {why}; remove smaller parts instead",
                     entry.path().display()
                 ));
             }

@@ -293,6 +293,52 @@ fn consent_protection_and_odd_items_are_skipped_and_left_alone() {
 }
 
 #[test]
+fn a_folder_holding_something_protected_is_not_moved_as_a_whole() {
+    // QA Q1: the folder is allowed on its own, but a protected place inside it (here named
+    // "protected", which the test guard refuses) would go with it. That includes one that
+    // appeared after the scan: the engine looks at the disk, not the scan.
+    let w = world();
+    let write = |rel: &str| {
+        let p = w.disk.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "x").unwrap();
+    };
+    write("Old/notes.txt");
+    write("Old/project/protected/HEAD");
+    write("Leftover/deep/er/protected-disk.bin");
+    let before = snapshot(&w.disk);
+    let places = Here(w.holding.clone());
+    let e = Engine::new(w.data.clone(), &places, &NameGuard, &RealOps);
+    let out = e.remove(
+        &[
+            item(w.disk.join("Old"), Group::YourCall { understood: true }),
+            item(
+                w.disk.join("Leftover"),
+                Group::ProbablySafe { checked: true },
+            ),
+            item(w.disk.join("Cache"), Group::Safe),
+        ],
+        |_, _| {},
+    );
+    assert_eq!(out.skipped.len(), 2, "{:?}", out.skipped);
+    for s in &out.skipped {
+        assert!(
+            s.why.contains("something inside it is protected"),
+            "{}",
+            s.why
+        );
+    }
+    // The unrelated folder still moves; nothing protected reached the holding folder.
+    assert_eq!(out.held.len(), 1, "{:?}", out.held);
+    let mut expected = before;
+    expected.retain(|(p, _)| !p.starts_with("Cache"));
+    assert_eq!(snapshot(&w.disk), expected);
+    assert!(snapshot(&w.holding)
+        .iter()
+        .all(|(p, _)| !p.contains("protected")));
+}
+
+#[test]
 fn your_own_files_that_changed_after_the_scan_are_skipped() {
     let w = world();
     let places = Here(w.holding.clone());

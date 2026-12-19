@@ -74,6 +74,35 @@ pub(crate) fn protected(path: &str) -> Option<String> {
     })
 }
 
+/// Is anything inside `i` on the protected list (a `.git` repository, a virtual disk, ...)?
+/// Removing `i` would take it along, so `i` cannot be removed as a whole either (QA Q1). Checked
+/// on the scanned names; the removal engine checks the disk again right before anything moves.
+pub(crate) fn holds_protected(ins: &Inspector, i: u32) -> Option<String> {
+    let base = ins.path(i);
+    let sep = if base.contains('/') && !base.contains('\\') {
+        '/'
+    } else {
+        '\\'
+    };
+    let mut stack = vec![(i, base)];
+    while let Some((at, path)) = stack.pop() {
+        for child in ins.children(at) {
+            let mut inner = path.clone();
+            if !inner.ends_with(sep) {
+                inner.push(sep);
+            }
+            inner.push_str(ins.name(child));
+            if let Some(why) = protected(&inner) {
+                return Some(format!(
+                    "something inside it is protected ({inner}): {why}; remove smaller parts instead"
+                ));
+            }
+            stack.push((child, inner));
+        }
+    }
+    None
+}
+
 /// Is `i`, or anything inside it, a file with more than one name?
 pub(crate) fn holds_hard_link(ins: &Inspector, i: u32) -> bool {
     let mut stack = vec![i];
@@ -106,6 +135,9 @@ pub fn eligibility(ins: &Inspector, path: &str) -> Eligibility {
         return never("it is the whole scanned drive or folder");
     }
     if let Some(why) = protected(&ins.path(i)) {
+        return never(&why);
+    }
+    if let Some(why) = holds_protected(ins, i) {
         return never(&why);
     }
     // What the checks say comes first: refusals and "never" verdicts win over everything.
@@ -178,6 +210,9 @@ pub fn left_behind_eligibility(
         return never("it is the whole scanned drive or folder");
     }
     if let Some(why) = protected(&ins.path(i)) {
+        return never(&why);
+    }
+    if let Some(why) = holds_protected(ins, i) {
         return never(&why);
     }
     if let Some((m, _)) = ins.mark(i) {
@@ -304,6 +339,68 @@ mod tests {
         }
         // Finding 7: your Documents, Desktop, Pictures, Music and Videos stay protected.
         assert!(group(r"C:\Users\me\Documents\cv.docx").contains("your documents"));
+    }
+
+    #[test]
+    fn a_folder_holding_something_protected_is_never_offered_whole() {
+        // QA Q1: `.git` and virtual disks are protected at any depth, so a folder that holds
+        // one cannot be removed as a whole, even when the folder itself would be allowed.
+        let nodes: &[(&str, i64, u8)] = &[
+            ("This PC", -1, 1),
+            ("C:\\", 0, 1),
+            ("Users", 1, 1),
+            ("me", 2, 1),
+            ("Downloads", 3, 1),
+            ("old", 4, 1),
+            ("proj", 5, 1),
+            (".git", 6, 1),
+            ("HEAD", 7, 0),
+            ("other", 4, 1),
+            ("notes.txt", 9, 0),
+            ("vms", 4, 1),
+            ("box.VHDX", 11, 0),
+            ("AppData", 3, 1),
+            ("Local", 13, 1),
+            ("OldVM", 14, 1),
+            ("ext4.vhdx", 15, 0),
+            ("logs", 14, 1),
+        ];
+        let col = |f: &dyn Fn(&(&str, i64, u8)) -> serde_json::Value| {
+            serde_json::Value::Array(nodes.iter().map(f).collect())
+        };
+        let v = json!({
+            "schema": "dc-view", "schema_version": 1, "roots": ["C:\\"],
+            "nodes": { "name": col(&|n| json!(n.0)), "parent": col(&|n| json!(n.1)), "kind": col(&|n| json!(n.2)),
+                       "size": col(&|_| json!(1)), "mtime": col(&|_| json!(0)), "flags": col(&|_| json!(0)) },
+            "owners": [{ "name": "OldVM", "kind": "app" }],
+            "assignments": [[15, 0, 2], [17, 0, 2]],
+            "marks": []
+        });
+        let ins = Inspector::from_json(&v.to_string()).unwrap_or_else(|e| unreachable!("{e}"));
+        let never_protected = |e: Eligibility| matches!(e, Eligibility::Never { why } if why.contains("something inside it is protected"));
+        for p in [
+            r"C:\Users\me\Downloads\old",
+            r"C:\Users\me\Downloads\old\proj",
+            r"C:\Users\me\Downloads\vms",
+            r"C:\Users\me\Downloads",
+        ] {
+            assert!(never_protected(eligibility(&ins, p)), "{p}");
+        }
+        assert_eq!(
+            eligibility(&ins, r"C:\Users\me\Downloads\other"),
+            Eligibility::YourCall
+        );
+        // An uninstalled app's leftover holding a virtual disk (a whole machine) stays too.
+        assert!(never_protected(left_behind_eligibility(
+            &ins,
+            r"C:\Users\me\AppData\Local\OldVM",
+            "OldVM",
+            false
+        )));
+        assert!(matches!(
+            left_behind_eligibility(&ins, r"C:\Users\me\AppData\Local\logs", "OldVM", false),
+            Eligibility::ProbablySafe { .. }
+        ));
     }
 
     /// A scan of `root` (a folder, not a drive) holding `child`, with no owner and no finding.

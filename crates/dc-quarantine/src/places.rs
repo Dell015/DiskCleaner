@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use dc_protected::{FsResolver, ProtectedList};
+use dc_protected::{FakeResolver, FsResolver, ProtectedList};
 
 /// Which holding folder an item goes to. It must be on the same drive as the item, or the move
 /// fails (and the item is skipped): nothing is ever copied between drives.
@@ -18,6 +18,12 @@ pub trait Guard: Sync {
     /// `Some(reason)` if `path` is not in one of the person's own places, so it cannot be removed
     /// as "your own files" (only as a DiskCleaner finding).
     fn refuse_own(&self, path: &Path) -> Option<String>;
+    /// `Some(reason)` if `path`, found inside a folder that is about to move, must not be
+    /// touched. The folder has already been checked for links, so `path` is its real location
+    /// and no disk lookup is needed. By default the same as [`Guard::refuse`].
+    fn refuse_inside(&self, path: &Path) -> Option<String> {
+        self.refuse(path)
+    }
 }
 
 /// Windows: the profile's drive holds items in `%LOCALAPPDATA%\DiskCleaner\Holding`, every other
@@ -105,6 +111,20 @@ impl Guard for ProtectedGuard {
         dc_protected::not_your_own(text)
             .map(|why| format!("it is not one of your own files: {why}"))
     }
+
+    fn refuse_inside(&self, path: &Path) -> Option<String> {
+        let text = path.to_string_lossy();
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        // The text only: an empty resolver answers "not found" for every path, so nothing is
+        // looked up on the disk for each of up to 100,000 entries.
+        let verdict = self.list.check(text, &FakeResolver::new());
+        verdict.protected.then(|| {
+            verdict
+                .reasons
+                .first()
+                .map_or_else(|| "it is protected".to_owned(), |r| r.description.clone())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -135,6 +155,29 @@ mod tests {
         assert!(g.refuse(Path::new(r"\\?\C:\Windows")).is_some());
         // Anything the list cannot understand is refused (fail closed).
         assert!(g.refuse(Path::new("/tmp/x")).is_some());
+    }
+
+    #[test]
+    fn protected_places_inside_a_folder_are_found_from_the_path_text() {
+        // QA Q1: an allowed folder may hold a repository or a virtual disk at any depth.
+        let g = ProtectedGuard::default();
+        for inside in [
+            r"C:\Users\me\Downloads\old-stuff\project\.git",
+            r"\\?\C:\Users\me\Downloads\old-stuff\project\.GIT\config",
+            r"D:\Leftovers\Docker\wsl\data\ext4.vhdx",
+            r"D:\Leftovers\vm\disk.VMDK",
+        ] {
+            assert!(g.refuse_inside(Path::new(inside)).is_some(), "{inside}");
+        }
+        for fine in [
+            r"C:\Users\me\Downloads\old-stuff\notes.txt",
+            r"C:\Users\me\Downloads\old-stuff\.github\ci.yml",
+            r"C:\Users\me\Downloads\old-stuff\git-tools.zip",
+        ] {
+            assert!(g.refuse_inside(Path::new(fine)).is_none(), "{fine}");
+        }
+        // Text it cannot understand is refused (fail closed), like `refuse`.
+        assert!(g.refuse_inside(Path::new("/tmp/x")).is_some());
     }
 
     #[test]

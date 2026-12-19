@@ -516,7 +516,7 @@ impl<'a> Engine<'a> {
         if self.touches_our_folders(&item.path, Some(&root)) {
             return Err("it is (or holds) Rhizome's own holding or data folder".into());
         }
-        let facts = look(&item.path)?;
+        let facts = check::look_guarded(&item.path, &|p| self.guard.refuse_inside(p))?;
         // Your own files must be as you saw them. Leftovers of an app must not have been used
         // since the scan (the app may have been installed again). Caches change all the time;
         // their rule is what counts.

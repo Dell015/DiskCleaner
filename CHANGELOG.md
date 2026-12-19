@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+### Release QA fixes (2026-12-12 QA report)
+- Protected places inside a folder (Q1): a folder is no longer offered, or removed, as a whole when something inside it is on the protected list (a `.git` repository or a virtual disk at any depth), even if it appeared after the scan. The scan check (`dc-api` `holds_protected`) shows it as Never; the removal engine checks every entry on the disk again right before the move (`check::look_guarded`, `Guard::refuse_inside`) and skips the folder. Remove smaller parts instead.
+- Security (Q2): serde 1.0.230 and serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659; serde 1.0.229 was yanked), and `pin-project-lite` 0.2.19 (0.2.17 was yanked; pulled in by Tauri). `cargo deny` is clean again, with no ignores.
+
 ### Easier to use (D146)
 - Plainer words everywhere: Clean-up (was Findings), Can go / Look only / Kept, "Can it go?", "What's in here?". Fewer buttons in the top bar (Save, Open, the demo and the clean-up list are under **More**). Home no longer repeats the same items twice. Library names are no longer cut off. Settings shows the everyday choices first; the rest are under "More settings".
 
