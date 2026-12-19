@@ -1,0 +1,13 @@
+# Every text file is stored and checked out with LF line endings, on Windows too, so line
+# endings never show up as changes (handoff 2026-12-20, item 5).
+* text=auto eol=lf
+
+# Never touch these.
+*.png binary
+*.ico binary
+*.icns binary
+*.jpg binary
+*.gif binary
+*.webp binary
+*.pdf binary
+*.mp4 binary
