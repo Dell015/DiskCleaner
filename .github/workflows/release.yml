@@ -1,0 +1,70 @@
+# Release build (Phase R1, D137): builds the Windows installer from the public code, so anyone can
+# check that a download matches the source. Run it by pushing a tag like `v0.2.0`, or by hand from
+# the Actions tab. It makes a DRAFT release: a person reads it and publishes it.
+#
+# Signing comes later: once SignPath Foundation accepts the project, a step submits the installer for
+# signing between "Build" and "Checksums", and every signing is approved by hand (see
+# docs/code-signing-policy.md). Until then the files are unsigned.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    permissions:
+      contents: write # create the draft release
+      id-token: write # build attestation
+      attestations: write # build attestation
+    steps:
+      # TODO: pin third-party actions to full commit SHAs once Dependabot is set up (as in ci.yml).
+      - uses: actions/checkout@v4
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install the page's packages (exact versions from package-lock.json) and build the page
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+      - name: Checks (the same as CI, so nothing untested is released)
+        shell: bash
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          (cd apps/desktop && npm test)
+      - name: Build (release mode, installer included)
+        working-directory: apps/desktop
+        run: npx tauri build
+      - name: Collect the files and their checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist-release | Out-Null
+          Copy-Item target/release/bundle/nsis/*.exe dist-release/
+          Copy-Item target/release/diskcleaner.exe dist-release/
+          Get-ChildItem dist-release -File | ForEach-Object {
+            "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
+          } | Set-Content -Encoding ascii dist-release/SHA256SUMS.txt
+          Get-Content dist-release/SHA256SUMS.txt
+      - name: Build attestation (proves these files were built here, from this commit)
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "dist-release/*.exe"
+      - name: Draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then tag="build-${GITHUB_SHA::7}"; fi
+          gh release create "$tag" dist-release/* --draft --target "$GITHUB_SHA" \
+            --title "Rhizome $tag" \
+            --notes "Built by GitHub Actions from commit ${GITHUB_SHA}. Checksums are in SHA256SUMS.txt; check a download with: gh attestation verify <file> --repo ${GITHUB_REPOSITORY}. Not signed yet: Windows may warn (see README, If Windows warns you)."
