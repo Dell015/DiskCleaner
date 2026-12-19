@@ -31,7 +31,7 @@ Default: **on** unless it says otherwise. "Desktop" = the Windows app; "browser"
 | Leftovers | Folders of uninstalled apps | `crates/dc-leftovers` | phase b5 | `cargo test -p dc-leftovers` | Findings: "leftover" items name the app |
 | Home (calm, first screen) | How full, four tasks, biggest things, can-free card | `apps/desktop/src/panels/home.ts` | D140 | `tests/unit/home.test.ts`; browser checks "Home …" | Open the app: Home, light calm look, no side panel |
 | Map | Folders as circles | `apps/desktop/src/graph` | phases f1, f2 | browser checks (map section) | Map tab; **concept to be replaced later (owner)** |
-| Files list | Biggest first, sort, details | `panels/explorer.ts` | f2 | browser checks | Files tab |
+| Files list | Biggest first, sort, details beside the list when a row is picked (calm look: no side panel until then); "Leave it" where nothing speaks; Not read in the header | `panels/explorer.ts` | f2; D150 | browser checks (incl. "the Files list shows the scan just opened") | Files tab; open the demo, then a saved scan: the list shows the new one |
 | Overview ("All the numbers") | Totals, downloads, big/old files, duplicates | `panels/overview.ts`, `core/inventory.ts`, `core/dupes.ts` | phase f4 | browser checks "Overview …" | Home → All the numbers |
 | Library | Apps by kind, your files by type, launchers and their games | `panels/apps.ts`, `core/kinds.ts`, `core/yours.ts` | D132 | `tests/unit/library.test.ts`; browser checks | Library: move an app to another kind (right-click), it stays |
 | Details panel | Simple first; **Show details** switch (off by default, remembered) | `panels/panels.ts`, `core/explain.ts` (`canDelete`) | D136, D140 | `tests/unit/explain.test.ts`, `home.test.ts`; browser checks | Files → click a folder → "Can I delete it?" |
@@ -40,7 +40,7 @@ Default: **on** unless it says otherwise. "Desktop" = the Windows app; "browser"
 | Same-named apps | "web app in Brave", or publisher/place | `core/kinds.ts` `webAppOf`, `panels/apps.ts` | D144 | `library.test.ts` | Library: the two Spotify cards |
 | Plain words, More menu | Top bar: Scan, Settings, More; Clean-up / Can go / Look only / Kept | `index.html`, `main.ts`, `panels/*.ts` | D146; `docs/qa/2026-11-28-qa.md` | browser check "More menu" | Open More: Clean-up list, Save, Open, Try the demo |
 | Search (no AI) | Names, paths, apps, kinds of your files | `main.ts` `runSearch`, `searchLibrary`; `core/search.ts` | D140 | browser check "search finds apps" | Type `steam`, then `screenshots` |
-| Your AI (MCP), opt-in, **off by default** | Settings → let my AI read my latest scan | `dc-api/src/mcp.rs`, `datadir.rs` | D-series in "Your own AI" (CHANGELOG) | `cargo test -p dc-api mcp` | Settings: off by default; the log shows what was asked |
+| Your AI (MCP), opt-in, **off by default** | Settings → let my AI read my latest scan; Summary only (default) or Everything in the scan; user name hidden | `dc-api/src/mcp.rs`, `datadir.rs` | D149; "Your own AI" (CHANGELOG) | `cargo test -p dc-api mcp` (incl. `the_user_name_never_reaches_the_ai`, `summary_only_offers_and_answers_only_the_lists`) | Settings: off by default, Summary only picked; ask your AI "list my Downloads": it says it is not allowed; switch to Everything and ask again: paths start with %USERPROFILE%; the log shows what was asked |
 | Scan report | Kept in Rhizome's data folder (on by default, Settings) | `dc-api/src/report.rs` | CHANGELOG | `cargo test -p dc-api report` | Settings → Copy the report |
 | Advisor (backend only) | Not in the app yet | `crates/dc-advisor` | phase b8 | `cargo test -p dc-advisor` | — |
 | Snapshots and diffs | Not in the app yet | `crates/dc-store` | phase b6 | `cargo test -p dc-store` | — |
@@ -116,6 +116,7 @@ build container cannot compile for Windows; N91, N93).
 | Show when apps were last used | On |
 | Keep a report of my latest scan | On |
 | Let my AI read my latest scan | **Off** |
+| What my AI may see | Summary only |
 | Removed items kept | 30 days |
 | Removing and uninstalling | On in the desktop app |
 | Moving apps | **Off** (build switch `moving`) |
@@ -127,6 +128,5 @@ build container cannot compile for Windows; N91, N93).
 - B11: compile on Windows; run the test plan (design section 10); then switch `moving` on.
   Program Files apps need an elevated helper (owner's decision).
 - B7 fast scan; the new map concept; more launchers (EA, Battle.net records); confirm GOG and Ubisoft (N94).
-- Make the Files view's side panel calm (D146, open).
 - `docs/review/worklog-2026-11-26.md` lists everything done in the night session of
   2026-11-26, step by step.

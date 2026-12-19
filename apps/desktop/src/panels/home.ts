@@ -7,7 +7,7 @@ import { appCards, biggestPlace, clearables, type AppCard } from "../core/apps";
 import { ago, spaceBuckets, type Bucket } from "../core/inventory";
 import { appKind, KIND_TEXT, type AppKind } from "../core/kinds";
 import type { Tree } from "../core/tree";
-import { count, human } from "../core/util";
+import { count, counted, human } from "../core/util";
 import { GROUP_TEXT, yourFiles, type GroupId } from "../core/yours";
 import { clear, h } from "./dom";
 import type { MoveInfo } from "../platform";
@@ -168,11 +168,11 @@ export class HomeView {
     right.append(h("div", { class: "hm-free" },
       h("p", {}, "Can be freed safely"),
       h("b", {}, human(f.freeable)),
-      h("p", {}, f.freeable > 0 ? `${count(f.freeableCount)} caches and leftovers that apps make again by themselves. You can put anything back for ${this.on.retention()} days.` : "Nothing found that is sure to be safe. Your apps and files are left alone."),
+      h("p", {}, f.freeable > 0 ? `${f.freeableCount === 1 ? "1 cache or leftover that an app makes" : `${count(f.freeableCount)} caches and leftovers that apps make`} again by themselves. You can put anything back for ${this.on.retention()} days.` : "Nothing found that is sure to be safe. Your apps and files are left alone."),
       f.freeable > 0 ? h("button", { onclick: () => this.on.freeUp(1) }, "Review and free it") : null));
     const look = h("div", { class: "hm-look" }, h("p", { class: "hm-lt" }, "Worth a look"));
     const lookRow = (label: string, value: string, onclick: () => void): HTMLElement => h("button", { class: "hm-lrow", onclick }, h("span", {}, label), h("b", {}, value));
-    if (f.unused.length) look.append(lookRow("Apps not used in 6+ months", `${count(f.unused.length)} · ${human(f.unusedBytes)}`, () => this.on.freeUp(2)));
+    if (f.unused.length) look.append(lookRow("Apps not used in 6+ months", `${counted(f.unused.length, "app")} · ${human(f.unusedBytes)}`, () => this.on.freeUp(2)));
     if (f.games.length) look.append(lookRow("Games you could move to another drive", human(f.gamesBytes), () => this.on.freeUp(3)));
     if (look.childElementCount > 1) right.append(look);
     const rm = this.on.removed();

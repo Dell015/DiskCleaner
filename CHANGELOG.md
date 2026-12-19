@@ -1,6 +1,19 @@
 # Changelog
 
 ## Unreleased
+### A calmer Files view (D150)
+- Fixed: the Files list could keep showing the previous scan after you opened another one.
+- In the light Calm look, Files uses the whole window: details open beside the list when you pick something; the clean-up list is under More. Folders Windows did not let Rhizome read are shown in the header ("Not read").
+- "Can it go?" says "Leave it" where nothing says an entry can go, instead of staying empty. "1 file", not "1 files".
+
+### Your AI: less by default, and never your user name (D149)
+- Settings, AI assistant: choose **Summary only** (the default: the report, where the space goes, what can go, your apps) or **Everything in the scan** (also any folder and search). With Summary only your AI cannot look inside folders or search.
+- Your Windows user name is hidden: your own folder is shown to the AI as `%USERPROFILE%`.
+- Settings now says plainly what your AI can see and that your AI app sends it to the company that runs it.
+
+### Housekeeping (N99)
+- Removed four unused entries from the workspace's list of internal crates (Rust 1.100 warned about them) and added `.gitattributes` so line endings no longer show as changes on Windows.
+
 ### Moving apps: second safety review (D148; moving is still off)
 - Ten fixes so a move, a move back or Finish safely after a crash can never delete the only copy of an app or leave its old path empty: a held original is never deleted, an empty folder is not taken for the app, the link stays until something can take its place, files changed during the copy stop the move (and keep the other copy when moving back), the link is made again if the journal cannot be written, a failed undo stays finishable, copies are flushed to disk before the compare, deleting a copy touches only its own folder, and a new install at the new place is never deleted. Nine new tests.
 

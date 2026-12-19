@@ -179,7 +179,9 @@ legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
 .choices span.s { color: var(--text-2); font-size: var(--t1); }
 .opt { display: flex; align-items: center; gap: 8px; margin: 7px 0; }
 .opt input[type="range"] { flex: 1; accent-color: var(--accent); }
-.opt input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.opt input[type="checkbox"], .opt input[type="radio"] { accent-color: var(--accent); width: 16px; height: 16px; }
+.ai-scope { margin: 4px 0 8px; }
+.ai-scope .quiet { margin: 0 0 8px 24px; }
 .opt select { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 3px 6px; }
 
 @media (max-width: 900px) {
@@ -260,6 +262,8 @@ legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
 .x-row .c-risk.r-safe { color: var(--safe); }
 .x-row .c-risk.r-probably_safe { color: var(--probably); }
 .x-row .c-risk.r-dont_touch { color: var(--dont); }
+.x-row .c-risk.r-none { color: var(--text-2); }
+.x-notread { color: var(--probably); border-color: color-mix(in srgb, var(--probably) 45%, var(--line)); }
 .x-empty { padding: 24px 20px; color: var(--text-2); }
 #explorer { container-type: inline-size; }
 @container (max-width: 1020px) {
@@ -357,7 +361,7 @@ button.ov-app:hover { background: var(--panel-2); }
   .ov-app { grid-template-columns: minmax(140px, 1fr) 90px 110px; }
   .ov-app > :nth-child(4), .ov-app > :nth-child(5) { display: none; }
 }
-.x-sortbtn { flex: none; }
+.x-sortbtn, .x-notread { flex: none; }
 
 /* Overview: duplicates. */
 .ov-dup-run { display: grid; gap: 5px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
@@ -614,6 +618,15 @@ html.look-calm .mark { border-color: var(--accent); }
 #app.calm:not(.show-side):not(.drawer-on) { grid-template-columns: 1fr; }
 #app.calm:not(.show-side):not(.drawer-on) #side { display: none; }
 #app.calm #panelToggle { display: inline-block; }
+/* Files in the calm look (D150): the list gets the whole width; details open beside it when a row
+   is picked, the full clean-up list from More → Clean-up list. */
+html.look-calm #app.view-files:not(.show-side):not(.drawer-on) { grid-template-columns: 1fr; }
+html.look-calm #app.view-files:not(.show-side):not(.drawer-on) #side { display: none; }
+/* Details opened from a calm view stand alone: no Clean-up/Apps tabs above them. */
+html.look-calm #app.view-files.drawer-on:not(.show-side) #side .tabs,
+#app.calm.drawer-on:not(.show-side) #side .tabs { display: none; }
+html.look-calm #app.view-files.drawer-on:not(.show-side) #drawer,
+#app.calm.drawer-on:not(.show-side) #drawer { inset: 0; }
 #app.files #home:not([hidden]) ~ #scan, #app.files #free:not([hidden]) ~ #scan { top: auto; }
 
 /* ---------- Home ---------- */

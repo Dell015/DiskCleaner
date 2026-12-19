@@ -13,7 +13,7 @@ import { uninstallSteps } from "../core/uninstall";
 import { appNetwork } from "./appnet";
 import { ago } from "../core/inventory";
 import type { Tree } from "../core/tree";
-import { count, human } from "../core/util";
+import { count, counted, human } from "../core/util";
 import { clear, h } from "./dom";
 import { pickBox, type PickHandlers } from "./explorer";
 import { placeKind } from "./panels";
@@ -292,7 +292,7 @@ export class AppsView {
       grid.append(h("li", {}, h("button", { class: "ap-card", title: t.about, onclick: () => { this.openGroup(id); this.redrawLast(); } },
         h("span", { class: `ap-icon letter g-${id}`, attrs: { "aria-hidden": "true" } }, t.mark),
         h("span", { class: "nm" }, t.title), h("span", { class: "sz" }, human(g.bytes)),
-        h("span", { class: "sub" }, `${count(g.files)} files · ${sub}`))));
+        h("span", { class: "sub" }, `${counted(g.files, "file")} · ${sub}`))));
     }
     return grid;
   }
@@ -381,7 +381,7 @@ export class AppsView {
     const head = h("div", { class: "ap-detail-head" },
       h("span", { class: `ap-icon letter big g-${id}`, attrs: { "aria-hidden": "true" } }, t.mark),
       h("div", { class: "ap-title" }, h("h2", {}, t.title), h("p", { class: "quiet" }, t.about)),
-      h("div", { class: "ap-total" }, h("b", {}, human(g?.bytes ?? 0)), h("span", { class: "quiet" }, `${count(g?.files ?? 0)} files`)));
+      h("div", { class: "ap-total" }, h("b", {}, human(g?.bytes ?? 0)), h("span", { class: "quiet" }, counted(g?.files ?? 0, "file"))));
     const out: HTMLElement[] = [back, head];
     if (!g) {
       out.push(h("p", { class: "quiet" }, "None in this scan."));
@@ -391,7 +391,7 @@ export class AppsView {
       ? `Your work: nothing here is offered for removing.${g.rebuildable ? ` ${human(g.rebuildable)} of it is in folders the project's tools make again (node_modules, target, .venv, build, ...); delete those from inside the project if you need the space.` : ""}`
       : "Your own files: nothing here is offered for removing. Click a folder or file to look at it in Files."));
     for (const k of g.kinds) {
-      const s = h("section", { class: "ap-sec" }, h("h3", {}, `${k.label}: ${human(k.bytes)}`, h("span", { class: "quiet" }, ` · ${count(k.files)} files`)));
+      const s = h("section", { class: "ap-sec" }, h("h3", {}, `${k.label}: ${human(k.bytes)}`, h("span", { class: "quiet" }, ` · ${counted(k.files, "file")}`)));
       const only = VIEW_OF[id];
       const play = (nodes: number[], at: number, folder: boolean): HTMLElement | null => {
         if (!this.on.preview || !nodes.length) return null;
@@ -411,7 +411,7 @@ export class AppsView {
           const ul = h("ul", { class: "ap-list" });
           for (const f of k.folders) {
             const inside = only ? viewableIn(tree, f.node, only, 300) : [];
-            ul.append(row(f.node, tree.names[f.node].replace(/[\\/]+$/, "") || tree.path(f.node), f.bytes, `${count(f.files)} files`, play(inside, 0, true)));
+            ul.append(row(f.node, tree.names[f.node].replace(/[\\/]+$/, "") || tree.path(f.node), f.bytes, counted(f.files, "file"), play(inside, 0, true)));
           }
           s.append(h("div", { class: "quiet" }, "Folders holding the most"), ul);
         }
@@ -676,7 +676,7 @@ export class AppsView {
       ul.append(h("li", {}, tick, h("div", { class: "ap-row static", title: l.path },
         h("span", { class: `verdict ${l.result === "removed" ? "safe" : "probably_safe"}` }, l.result === "removed" ? "Removed" : "Left behind"),
         h("span", { class: "nm" }, l.path.split("\\").pop() ?? l.path),
-        h("span", { class: "sz" }, `${human(l.bytes)} · ${count(l.files)} files`),
+        h("span", { class: "sz" }, `${human(l.bytes)} · ${counted(l.files, "file")}`),
         h("span", { class: "path" }, l.path),
         l.result && l.result !== "removed" ? h("span", { class: "ap-err" }, `Not removed: ${l.result}`) : null)));
     }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { human, setSizeUnits } from "../../src/core/util";
+import { counted, human, setSizeUnits } from "../../src/core/util";
 
 describe("size units", () => {
   afterEach(() => setSizeUnits("windows"));
@@ -29,5 +29,14 @@ describe("size units", () => {
     expect(human(1e12, "windows")).toBe("931 GB");
     expect(human(1024 ** 3 - 1, "windows")).toBe("1.00 GB");
     expect(human(999_999_999, "decimal")).toBe("1.00 GB");
+  });
+});
+
+describe("counts with their word", () => {
+  it("says one file, not one files", () => {
+    expect(counted(1, "file")).toBe("1 file");
+    expect(counted(0, "file")).toBe("0 files");
+    expect(counted(2500, "app")).toBe("2,500 apps");
+    expect(counted(2, "match", "matches")).toBe("2 matches");
   });
 });

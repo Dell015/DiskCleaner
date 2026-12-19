@@ -40,6 +40,11 @@ export function count(n: number): string {
   return Math.round(n).toLocaleString("en-US");
 }
 
+/** "1 file", "2,000 files": a count with its word, singular when it is one. */
+export function counted(n: number, one: string, many = `${one}s`): string {
+  return `${count(n)} ${n === 1 ? one : many}`;
+}
+
 /** A Unix time as a short local date, or "unknown". */
 export function date(secs: number): string {
   if (!secs) return "unknown";

@@ -14,7 +14,7 @@ import { LiveTree, simulateLive, type LiveEvent, type LiveSummary } from "./live
 import { appsInstalled, cleaningAvailable, folderSizes, pathsExist, type Removal, emptyCleanup, emptyExpired, expiredCleanups, listCleanups, missingHolding, removeItems, restoreItems, uninstallApp, usePretendCleaning, type CleanupInfo } from "./platform";
 import { attach, daysLeft, detach, eligibility, outermost } from "./core/cleanup";
 import type { PickHandlers } from "./panels/explorer";
-import { aiStatus, appIcons, cancelDupes, cancelScan, confirmDrive, findDupes, isDesktop, isDriveRoot, latestReport, pickFolder, saveScan, setAiAccess, startScan, suggestedFolders } from "./platform";
+import { aiStatus, appIcons, cancelDupes, cancelScan, confirmDrive, findDupes, isDesktop, isDriveRoot, latestReport, pickFolder, saveScan, setAiAccess, setAiScope, startScan, suggestedFolders } from "./platform";
 import { applyDupEvent, emptyDups, pathFinder, simulateDups, type DupEvent, type DupState } from "./core/dupes";
 import { makeDemo } from "./core/demo";
 import { checkView } from "./core/format";
@@ -250,6 +250,13 @@ const explorer = new ExplorerView(byId("explorer"), {
     setViewMode("overview");
   },
   pick: picking,
+  notRead: () => state.unreadableCount,
+  showNotRead: () => {
+    app.classList.add("show-side");
+    app.classList.remove("no-side");
+    closeDrawer();
+    setTab("unread");
+  },
 });
 const overview = new OverviewView(byId("overview"), {
   open: (i) => {
@@ -1253,6 +1260,8 @@ function takeOver(): void {
 function applyViewMode(): void {
   const files = settings.view === "files";
   app.classList.toggle("files", settings.view !== "map");
+  // Files in the calm look keeps the side panel for details: hidden until something is picked (D150, style.css).
+  app.classList.toggle("view-files", files);
   byId("explorer").hidden = !files;
   byId("overview").hidden = settings.view !== "overview";
   byId("appsView").hidden = settings.view !== "apps";
@@ -2038,6 +2047,7 @@ async function renderAi(): Promise<void> {
   try {
     const st = await aiStatus();
     byId<HTMLInputElement>("aiAccess").checked = st.enabled;
+    document.querySelectorAll<HTMLInputElement>('input[name="aiScope"]').forEach((r) => { r.checked = r.value === st.scope; });
     const program = st.program || "diskcleaner.exe";
     byId("aiDesktopConfig").textContent = JSON.stringify({ diskcleaner: { command: program, args: ["--mcp"] } }, null, 2);
     byId("aiCodeCmd").textContent = `claude mcp add diskcleaner -- "${program}" --mcp`;
@@ -2506,6 +2516,11 @@ function bindSettings(): void {
     const on = (e.target as HTMLInputElement).checked;
     setAiAccess(on).then(() => renderAi()).catch((err) => showError(String(err)));
   });
+  document.querySelectorAll<HTMLInputElement>('input[name="aiScope"]').forEach((r) => r.addEventListener("change", () => {
+    if (!r.checked) return;
+    const scope = r.value === "everything" ? "everything" : "summary";
+    setAiScope(scope).then(() => renderAi()).catch((err) => { showError(String(err)); void renderAi(); });
+  }));
   byId("copyReport").addEventListener("click", () => {
     latestReport()
       .then((md) => navigator.clipboard.writeText(md))

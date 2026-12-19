@@ -184,6 +184,26 @@ const check = (ok, what) => {
     check(await page.evaluate(() => window.__pwned === undefined), "file names are never run as HTML");
     check((await page.textContent("#drawer h2")).includes("<img"), "odd names are shown as plain text");
 
+    // Opening another scan never leaves the previous scan's rows in the Files list (handoff
+    // 2026-12-20 item 4): two scans with the same shape but different names.
+    const scanFile = (tag) => {
+      const f = path.join(out, `scan-${tag}.json`);
+      fs.writeFileSync(f, JSON.stringify({ schema: "dc-view", schema_version: 1, roots: ["C:\\"], categories: [],
+        nodes: { name: ["This PC", "C:\\", `${tag}-folder`, `${tag}-file.txt`], parent: [-1, 0, 1, 1], kind: [1, 1, 1, 0], size: [0, 0, 0, 10], mtime: [0, 0, 0, 0], flags: [0, 0, 0, 0], cat: [-1, -1, -1, -1] },
+        owners: [], assignments: [], marks: [] }));
+      return f;
+    };
+    const filesNames = () => page.$$eval("#explorer .x-row .nm", (els) => els.map((e) => e.textContent).sort().join(","));
+    await page.goto(base + "?view=files");
+    await page.setInputFiles("#file", scanFile("first"));
+    await page.waitForFunction(() => document.querySelectorAll("#explorer .x-row").length === 2, null, { timeout: 15000 });
+    const firstRows = await filesNames();
+    await page.setInputFiles("#file", scanFile("second"));
+    await page.waitForFunction(() => window.__dc.state.tree && window.__dc.state.tree.names.includes("second-folder") && !window.__dc.state.replay.running, null, { timeout: 15000 });
+    await page.waitForTimeout(400);
+    const secondRows = await filesNames();
+    check(firstRows === "first-file.txt,first-folder" && secondRows === "second-file.txt,second-folder", `the Files list shows the scan just opened (${firstRows} then ${secondRows})`);
+
     // A live scan (simulated in the browser; the desktop app feeds the same code from Rust).
     await page.goto(base + "?live=40000&view=map");
     await page.click("#emptyScan");
@@ -297,6 +317,10 @@ const check = (ok, what) => {
     await page.waitForFunction(() => window.__dc.state.live && !window.__dc.state.live.active, null, { timeout: 120000 });
     await page.waitForTimeout(500);
     check((await page.locator("#tab-findings .row").count()) > 3 && (await page.locator("#explorer .x-row").count()) > 3, "a live scan in the list ends with findings");
+    // The calm Files view keeps the side panel closed (D150); the list header says some folders were not read.
+    check(await page.isVisible("#explorer .x-notread") && (await page.textContent("#explorer .x-notread")).includes("2"), "the Files header says 2 entries could not be read");
+    await page.click("#explorer .x-notread");
+    await page.waitForTimeout(200);
     check(await page.isVisible("#unreadTab") && (await page.textContent("#unreadTab")).includes("2"), "the tab of entries that could not be read appears");
     await page.click("#unreadTab");
     await page.waitForTimeout(200);
@@ -306,7 +330,10 @@ const check = (ok, what) => {
     // Apps tab: the picked app shows every place it keeps things.
     await page.goto(base + "?demo=40000&view=files");
     await page.waitForFunction(() => document.querySelectorAll("#explorer .x-row").length > 3, null, { timeout: 60000 });
-    check(!(await page.isVisible("#unreadTab")), "a new file or demo clears the Not read tab");
+    check(!(await page.isVisible("#unreadTab")) && (await page.locator("#explorer .x-notread").count()) === 0, "a new file or demo clears the Not read tab");
+    check(!(await page.isVisible("#side")), "the calm Files view opens without the side panel (D150)");
+    await page.click("#moreMenu summary");
+    await page.click("#panelToggle");
     await page.click(".tabs button[data-tab=apps]");
     await page.click("#tab-apps .rows li:first-child .row");
     await page.waitForTimeout(300);
@@ -603,6 +630,8 @@ const check = (ok, what) => {
     await page.waitForTimeout(300);
     const dlBefore = await page.evaluate((i) => window.__dc.state.tree.agg[i], dl);
     await page.locator("#explorer .x-row:has(.nm:text-is('game-mods.zip')) input.pick").check();
+    await page.click("#moreMenu summary");
+    await page.click("#panelToggle");
     await page.click(".tabs button[data-tab=findings]");
     await page.locator("#tab-findings li.pickable:has(.title:text-is('Crash dumps')) input.pick").check();
     check(await page.isVisible("#pickbar") && (await page.textContent("#pickText")).startsWith("2 selected"), "the selection bar counts what is picked");

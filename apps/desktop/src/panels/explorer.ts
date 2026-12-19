@@ -23,6 +23,10 @@ export interface ExplorerHandlers {
   sort(folder: number): void;
   /** Picking for removing (only when removing is available). */
   pick?: PickHandlers;
+  /** How many entries the last scan could not read (0: none, or not known). */
+  notRead?(): number;
+  /** Show the list of entries that could not be read. */
+  showNotRead?(): void;
 }
 
 /** Tick boxes for removing. */
@@ -86,6 +90,13 @@ export class ExplorerView {
   /** Show `folder` of `tree`. Cheap to call often (re-sorts only when the data changed). */
   show(tree: Tree, folder: number, selected: number | null, pal: Palette, mode: ColorMode): void {
     const moved = folder !== this.folder || tree !== this.tree;
+    if (tree !== this.tree) {
+      // Another scan: every new tree starts again at version 0, so the caches' keys (folder
+      // number, version) could match the old scan's and keep its rows on screen. Start over.
+      this.sortedFor = "";
+      this.builtFor = "";
+      this.built.clear();
+    }
     this.tree = tree;
     this.folder = folder;
     this.selected = selected;
@@ -144,9 +155,15 @@ export class ExplorerView {
     const total = t.agg[0] || 1;
     const bar = h("span", { class: "x-share" }, h("span", {}));
     (bar.firstElementChild as HTMLElement).style.width = `${Math.max(0.5, (t.agg[f] / total) * 100)}%`;
+    // Some folders could not be read: say so here, where the sizes are (the list is in the side panel).
+    const unread = this.on.notRead?.() ?? 0;
+    const notRead = unread > 0
+      ? h("button", { class: "x-notread", title: "Windows did not let Rhizome read some folders, so their sizes are not counted. Click to see which.", onclick: () => this.on.showNotRead?.() }, `Not read (${count(unread)})`)
+      : null;
     this.head.append(
       up,
       h("div", { class: "x-title" }, h("h2", {}, name), h("span", { class: "path" }, f === 0 || t.path(f).replace(/[\\/]+$/, "") === name ? "" : t.path(f))),
+      ...(notRead ? [notRead] : []),
       h("button", { class: "x-sortbtn", title: "What kinds of files are in this folder: videos, installers, archives, old files", onclick: () => this.on.sort(f) }, "What's in here?"),
       h("div", { class: "x-sum" }, h("b", {}, human(t.agg[f])), h("span", {}, `${count(t.files[f])} files, ${count(t.childCount[f])} items here`), bar),
     );
@@ -216,7 +233,8 @@ export class ExplorerView {
         h("span", { class: "c-share" }, bar, h("span", { class: "pct" }, share >= 0.001 ? `${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%` : "")),
         h("span", { class: "c-items" }, isDir ? count(t.files[i]) : ""),
         h("span", { class: "c-date" }, date(isDir ? t.newest[i] : t.mtime[i])),
-        h("span", { class: `c-risk${risk ? ` r-${risk}` : ""}` }, risk ? RISK_LABELS[risk] : ""),
+        // Nothing checked says it can go: leave it (the same words as "Can I delete it?", D140).
+        h("span", { class: `c-risk r-${risk ?? "none"}`, title: risk ? "" : "No check says this can go. Unknown means hands off." }, risk ? RISK_LABELS[risk] : "Leave it"),
         h("span", { class: "c-owner" }, owner >= 0 ? t.owners[owner].name : ""),
       );
       row.style.transform = `translateY(${k * ROW_H}px)`;
