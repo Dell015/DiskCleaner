@@ -76,6 +76,8 @@ struct T {
     crash_before_unlink: bool,
     /// Right before the n-th rename, write `(file, bytes)` (another program writing).
     write_before_rename: Option<(usize, PathBuf, &'static [u8])>,
+    /// Journal lines containing this text cannot be written (a full drive).
+    fail_append_with: Option<&'static str>,
 }
 
 fn count(m: &Mutex<usize>) -> usize {
@@ -108,6 +110,9 @@ impl Ops for T {
         RealOps.create_dir_all(path)
     }
     fn append_line(&self, path: &Path, line: &str) -> io::Result<()> {
+        if self.fail_append_with.is_some_and(|t| line.contains(t)) {
+            return Err(io::Error::other("disk full"));
+        }
         RealOps.append_line(path, line)
     }
     fn remove_tree(&self, path: &Path) -> io::Result<()> {
@@ -462,4 +467,117 @@ fn bug5_a_change_during_move_back_is_not_lost() {
             }
         }
     }
+}
+
+/// RISK 6: the journal cannot be written right after the link was removed (moving back). The
+/// link is made again, so the old path still reaches the app.
+#[test]
+fn a_journal_that_cannot_be_written_after_unlinking_keeps_the_app_reachable() {
+    let w = world();
+    let before = snapshot(&w.app);
+    let places = Drives(w.root.clone());
+    for confirm in [false, true] {
+        let id = {
+            let o = ops(&w);
+            let m = mover(&w, &places, &o);
+            let id = m.start(&req(&w, true), |_, _, _| {}).unwrap().id;
+            if confirm {
+                m.confirm(&id).unwrap();
+            }
+            id
+        };
+        let o = T {
+            fail_append_with: Some("\"unlinked\""),
+            ..ops(&w)
+        };
+        let m = mover(&w, &places, &o);
+        let err = m.move_back(&id, |_, _, _| {}).unwrap_err();
+        assert!(err.contains("still runs"), "{err}");
+        assert!(is_link(&w.app), "the old path must reach the app again");
+        assert_eq!(snapshot(&w.dest), before);
+        // Tidy up for the second round: move it back for real.
+        let o = ops(&w);
+        let m = mover(&w, &places, &o);
+        m.move_back(&id, |_, _, _| {}).unwrap();
+        assert_eq!(snapshot(&w.app), before);
+    }
+}
+
+/// RISK 7: the original cannot be put back after the link failed. The move is left stopped
+/// (not "failed"), so Finish safely can put the original back later.
+#[test]
+fn an_undo_that_cannot_put_the_original_back_stays_finishable() {
+    let w = world();
+    let before = snapshot(&w.app);
+    let places = Drives(w.root.clone());
+    let o = T {
+        fail_link: true,
+        fail_rename: Some(3),
+        ..ops(&w)
+    };
+    let m = mover(&w, &places, &o);
+    let err = m.start(&req(&w, true), |_, _, _| {}).unwrap_err();
+    assert!(err.contains("Finish safely"), "{err}");
+    let id = m.moves()[0].id.clone();
+    let info = m.info(&id).unwrap();
+    assert!(
+        !matches!(info.state, dc_quarantine::MoveState::Failed { .. }),
+        "{:?}",
+        info.state
+    );
+    assert_eq!(
+        snapshot(&info.held),
+        before,
+        "the original waits, untouched"
+    );
+    assert_eq!(snapshot(&w.dest), before, "the copy is kept for now");
+    let o = ops(&w);
+    let m = mover(&w, &places, &o);
+    m.recover(&id).unwrap();
+    assert_eq!(snapshot(&w.app), before, "the original is back");
+    assert!(!w.dest.exists(), "the copy goes only after that");
+}
+
+/// RISK 8: a read-only file in the app is copied and flushed (it cannot be opened for writing).
+#[test]
+fn an_app_with_a_read_only_file_still_moves() {
+    let w = world();
+    let f = w.app.join("readme.txt");
+    let mut perm = fs::metadata(&f).unwrap().permissions();
+    perm.set_readonly(true);
+    fs::set_permissions(&f, perm).unwrap();
+    let places = Drives(w.root.clone());
+    let o = ops(&w);
+    let m = mover(&w, &places, &o);
+    let info = m.start(&req(&w, true), |_, _, _| {}).unwrap();
+    assert_eq!(fs::read(w.dest.join("readme.txt")).unwrap(), b"hello");
+    m.move_back(&info.id, |_, _, _| {}).unwrap();
+    assert_eq!(fs::read(&f).unwrap(), b"hello");
+}
+
+/// RISK 10: recovery deletes the new place only if it still is Rhizome's copy.
+#[test]
+fn recovery_keeps_something_new_at_the_new_place() {
+    let w = world();
+    let before = snapshot(&w.app);
+    crash_with(
+        &w,
+        T {
+            crash_after_rename: Some(1),
+            ..ops(&w)
+        },
+        true,
+    );
+    // The person installs the app again at the new place before Finish safely.
+    fs::write(w.dest.join("settings.ini"), b"fresh install").unwrap();
+    let (places, o) = (Drives(w.root.clone()), ops(&w));
+    let m = mover(&w, &places, &o);
+    let id = m.moves()[0].id.clone();
+    let said = m.recover(&id).unwrap();
+    assert!(said.contains("kept"), "{said}");
+    assert_eq!(
+        fs::read(w.dest.join("settings.ini")).unwrap(),
+        b"fresh install"
+    );
+    assert_eq!(snapshot(&w.app), before);
 }

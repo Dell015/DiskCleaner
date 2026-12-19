@@ -1,7 +1,10 @@
 # Changelog
 
 ## Unreleased
-### Release QA fixes (2026-12-12 QA report)
+### Moving apps: second safety review (D148; moving is still off)
+- Ten fixes so a move, a move back or Finish safely after a crash can never delete the only copy of an app or leave its old path empty: a held original is never deleted, an empty folder is not taken for the app, the link stays until something can take its place, files changed during the copy stop the move (and keep the other copy when moving back), the link is made again if the journal cannot be written, a failed undo stays finishable, copies are flushed to disk before the compare, deleting a copy touches only its own folder, and a new install at the new place is never deleted. Nine new tests.
+
+### Release QA fixes (2026-12-12 QA report; D147)
 - Protected places inside a folder (Q1): a folder is no longer offered, or removed, as a whole when something inside it is on the protected list (a `.git` repository or a virtual disk at any depth), even if it appeared after the scan. The scan check (`dc-api` `holds_protected`) shows it as Never; the removal engine checks every entry on the disk again right before the move (`check::look_guarded`, `Guard::refuse_inside`) and skips the folder. Remove smaller parts instead.
 - Security (Q2): serde 1.0.230 and serde_json 1.0.157 (RUSTSEC-2026-0649, -0650, -0659; serde 1.0.229 was yanked), and `pin-project-lite` 0.2.19 (0.2.17 was yanked; pulled in by Tauri). `cargo deny` is clean again, with no ignores.
 

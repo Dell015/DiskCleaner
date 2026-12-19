@@ -55,7 +55,7 @@ Default: **on** unless it says otherwise. "Desktop" = the Windows app; "browser"
 | Removed tab | Put back, delete for good, dates | `main.ts` `renderRemoved` | CHANGELOG (Removed tab) | browser checks | Remove something, put it back | on (desktop) |
 | Retention | 7 / 14 / 30 / 60 days | Settings, `engine.rs` `empty_expired` | D131 | engine tests | Settings → 30 days (default) | 30 days |
 | Uninstalling | The app's own uninstaller, then what it left behind | `dc-quarantine/src/uninstall.rs`, `src-tauri` `uninstall_app` | D133, D134 | `uninstall.rs` tests | Uninstall a small app (N85) | on (desktop) |
-| **Moving an app** | Move to another drive → It works / Move it back | `dc-quarantine/src/mover.rs`, `dc-api/src/moving.rs`, `src-tauri/src/moving.rs`, `panels/move.ts` | `docs/phases/b11-move-apps/` (R1-R27, design); D141 | `tests/mover.rs` (16), unit tests, browser checks "move …" | design section 10 test plan | **off** (`--features moving`) |
+| **Moving an app** | Move to another drive → It works / Move it back | `dc-quarantine/src/mover.rs`, `dc-api/src/moving.rs`, `src-tauri/src/moving.rs`, `panels/move.ts` | `docs/phases/b11-move-apps/` (R1-R27, design); D141, D145, D148 | `tests/mover.rs` (16), `tests/mover_bugs.rs` (9), unit tests, browser checks "move …" | design section 10 test plan | **off** (`--features moving`) |
 
 ### Making releases
 

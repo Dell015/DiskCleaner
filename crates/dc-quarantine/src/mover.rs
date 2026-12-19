@@ -805,7 +805,7 @@ impl<'a> Mover<'a> {
                 },
             )?;
             self.ops.rename(what, &to).map_err(|e| plain(&e))?;
-            self.delete_in_holding(&dir, &root)
+            self.delete_slot(&to, &root)
         })();
         match result {
             Ok(()) => {
@@ -834,6 +834,18 @@ impl<'a> Mover<'a> {
                 Err(why)
             }
         }
+    }
+
+    /// Delete `to` (one slot of `move-<id>`, inside the holding folder `root`), then
+    /// `move-<id>` only if nothing else is left in it: the original may wait in the same folder.
+    fn delete_slot(&self, to: &Path, root: &Path) -> Result<(), String> {
+        self.delete_in_holding(to, root)?;
+        if let Some(dir) = to.parent() {
+            if inside(dir, root) && same_key(dir) != same_key(root) && is_empty_real_dir(dir) {
+                let _ = self.ops.remove_empty_dir(dir);
+            }
+        }
+        Ok(())
     }
 
     /// Delete `dir`, which must be a real folder inside the holding folder `root`.
@@ -1061,9 +1073,11 @@ impl<'a> Mover<'a> {
                     held.display(),
                     req.dest.display()
                 );
-                let _ = self.write(id, &Line::Failed { why: more.clone() });
+                // Not "failed": the journal stays at this step, so the move is shown as stopped
+                // and Finish safely puts the original back later (it deletes the copy only once
+                // the original is in its place).
                 self.e.log("move-failed", &req.source, 0, &more);
-                Err(more)
+                Err(format!("{more}. Close {} and press Finish safely", req.app))
             }
         }
     }
@@ -1199,9 +1213,11 @@ impl<'a> Mover<'a> {
                 let _ = self.write(id, &Line::BackFailed { why: why.clone() });
                 return Err(why);
             }
-            self.write(id, &Line::Unlinked)?;
+            self.journal_or_relink(info, &Line::Unlinked)?;
+            self.journal_or_relink(info, &Line::Return)?;
+        } else {
+            self.write(id, &Line::Return)?;
         }
-        self.write(id, &Line::Return)?;
         if let Err(e) = self.ops.rename(&info.held, &info.source) {
             let mut why = format!("the original could not be put back: {}", plain(&e));
             if info.link {
@@ -1313,9 +1329,16 @@ impl<'a> Mover<'a> {
             if let Err(e) = self.ops.remove_link(&info.source) {
                 return stop(format!("the link could not be removed: {}", plain(&e)));
             }
-            self.write(id, &Line::Unlinked)?;
+            for line in [Line::Unlinked, Line::Return] {
+                if let Err(why) = self.journal_or_relink(info, &line) {
+                    // The copy back is not needed any more (the app runs from its new place).
+                    let _ = self.discard(id, &partial, "copy-back");
+                    return Err(why);
+                }
+            }
+        } else {
+            self.write(id, &Line::Return)?;
         }
-        self.write(id, &Line::Return)?;
         if let Err(e) = self.ops.rename(&partial, &info.source) {
             let mut why = format!("the copy could not be named: {}", plain(&e));
             if info.link {
@@ -1331,6 +1354,25 @@ impl<'a> Mover<'a> {
         }
         self.write(id, &Line::Returned)?;
         self.after_back(info, Some(&print))
+    }
+
+    /// Write `line` after the link was removed. If the journal cannot be written (its drive is
+    /// full), make the link again before giving up, so the old path still reaches the app.
+    fn journal_or_relink(&self, info: &MoveInfo, line: &Line) -> Result<(), String> {
+        let Err(e) = self.write(&info.id, line) else {
+            return Ok(());
+        };
+        let mut why = format!("moving back stopped: {e}");
+        match self.ops.make_link(&info.source, &info.dest) {
+            Ok(()) => why.push_str("; the app still runs from its new place"),
+            Err(e2) => why.push_str(&format!(
+                "; and the link could not be made again ({}): the app is at {}",
+                plain(&e2),
+                info.dest.display()
+            )),
+        }
+        let _ = self.write(&info.id, &Line::BackFailed { why: why.clone() });
+        Err(why)
     }
 
     /// The app is back at the old place: delete the copy on the other drive. With `print`, that
@@ -1395,8 +1437,8 @@ impl<'a> Mover<'a> {
         for (what, to) in &seen.open_discards {
             let root = self.e.places().holding_root(to);
             if fs::symlink_metadata(to).is_ok() {
-                if let (Some(dir), Some(root)) = (to.parent(), root) {
-                    self.delete_in_holding(dir, &root)?;
+                if let Some(root) = root {
+                    self.delete_slot(to, &root)?;
                 }
             } else if fs::symlink_metadata(what).is_ok() {
                 let label = to
@@ -1483,10 +1525,19 @@ impl<'a> Mover<'a> {
         }
         // Delete whatever was copied.
         let _ = self.discard(id, &seen.partial, "copy");
-        if seen.has("name") {
-            let _ = self.discard(id, &info.dest, "new");
+        let mut why = "Rhizome stopped during the move; the app was left where it was".to_owned();
+        if seen.has("name") && fs::symlink_metadata(&info.dest).is_ok() {
+            // Only Rhizome's own copy goes: something else may have been put there since
+            // (the app installed again at the new place).
+            if Self::same_tree(&info.source, &info.dest, info.bytes, &mut |_, _, _| {}).is_ok() {
+                let _ = self.discard(id, &info.dest, "new");
+            } else {
+                why.push_str(&format!(
+                    ". {} is not the same as the app any more, so it was kept; delete it yourself if you do not need it",
+                    info.dest.display()
+                ));
+            }
         }
-        let why = "Rhizome stopped during the move; the app was left where it was".to_owned();
         self.write(id, &Line::Failed { why: why.clone() })?;
         Ok(why)
     }

@@ -152,7 +152,16 @@ impl MoveOps for RealOps {
             ));
         }
         // Windows: CopyFileExW (copies attributes and times too).
-        fs::copy(from, to).map(|_| ())
+        fs::copy(from, to)?;
+        // On the disk before it is compared: a compare that read the copy from the cache could
+        // pass for a copy that a power cut then loses. A read-only copy cannot be opened for
+        // writing to flush it; it is still compared, and the original is only deleted after the
+        // person has checked the app works.
+        match fs::OpenOptions::new().write(true).open(to) {
+            Ok(f) => f.sync_all(),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
