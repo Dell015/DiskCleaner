@@ -103,6 +103,6 @@ export function dimLook(l: Look, p: Palette, t = 0.8): Look {
 
 export const SHAPE_NAMES: Record<Shape, string> = {
   root: "Scanned drive or folder", file: "File", folder: "Folder", open: "Open folder (its contents are around it)",
-  safe: "Safe to remove (regenerates or is junk)", probably: "Probably safe (look first)", dont: "Don't touch",
+  safe: "Can go (made again by its app, or junk)", probably: "Look first (usually fine to remove)", dont: "Leave it",
   link: "Link or junction (never followed)", cloud: "Cloud placeholder (not on this disk)", group: "More items, too small to show",
 };

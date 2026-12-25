@@ -1,13 +1,15 @@
 // "Free up space" (D140): one guided flow, safest first. 1. caches and leftovers apps make again
-// (ticked through the usual picking, then the usual review); 2. apps not used in 6+ months (each
+// (ticked through the usual picking, then the usual review; what can go and what to look at first
+// are two lists with their own sums, D159); 2. apps not used in 6+ months (each
 // opens its page, where it can be uninstalled); 3. big games (moving them to another drive comes
 // with B11; for now each opens its page). Stop after any step. Read-only here: removing still goes
 // through the review screen.
 
-import { clearables, type AppCard, type Clearable } from "../core/apps";
+import { byVerdict, clearables, whose, type AppCard, type Clearable } from "../core/apps";
+import { inUseNote } from "../core/cleanup";
 import { ago } from "../core/inventory";
 import type { Tree } from "../core/tree";
-import { count, human } from "../core/util";
+import { count, counted, human } from "../core/util";
 import { clear, h } from "./dom";
 import { pickBox, type PickHandlers } from "./explorer";
 import { homeFacts } from "./home";
@@ -37,6 +39,9 @@ const STEPS = ["Caches and leftovers", "Apps you don't use", "Big games"];
 export class FreeView {
   step = 1;
   private last: { tree: Tree; version: number; step: number; now: number } | null = null;
+  /** Rows whose "Where is it?" is open (kept while the list is redrawn). */
+  private placesOpen = new Set<number>();
+  private placesOf: Tree | null = null;
 
   constructor(private el: HTMLElement, private on: FreeHandlers) {}
 
@@ -46,6 +51,8 @@ export class FreeView {
   }
 
   show(tree: Tree, now: number, force = false): void {
+    if (this.placesOf !== tree) this.placesOpen.clear();
+    this.placesOf = tree;
     if (!force && this.last && this.last.tree === tree && this.last.version === tree.version && this.last.step === this.step) return;
     this.last = { tree, version: tree.version, step: this.step, now };
     clear(this.el);
@@ -57,7 +64,7 @@ export class FreeView {
       const n = k + 1;
       const on = n === this.step;
       steps.append(h("li", {}, h("button", { class: on ? "on" : "", attrs: on ? { "aria-current": "step" } : {}, onclick: () => this.goAndShow(tree, now, n) },
-        h("span", { class: "fr-n" }, String(n)), h("span", {}, h("b", {}, label), h("span", {}, amounts[k] > 0 ? human(amounts[k]) : "nothing found")))));
+        h("span", { class: "fr-n" }, String(n)), h("span", {}, h("b", {}, label), h("span", {}, k === 0 && f.lookFirstCount ? `${f.freeable > 0 ? `${human(f.freeable)} can go, ` : ""}${human(f.lookFirst)} to look at first` : amounts[k] > 0 ? human(amounts[k]) : "nothing found")))));
     });
     page.append(
       h("div", { class: "fr-head" },
@@ -65,7 +72,7 @@ export class FreeView {
         h("h1", {}, "Free up space"),
         h("p", { class: "quiet" }, "Safest first. Do as many steps as you like, and stop after any of them.")),
       steps);
-    if (this.step === 1) page.append(...this.cleanup(tree, f.freeable));
+    if (this.step === 1) page.append(...this.cleanup(tree));
     else if (this.step === 2) page.append(...this.appList(tree, now, f.unused, "These apps have not been started in over six months (as Windows records it). Open one to see what it keeps and to uninstall it with its own uninstaller.", "No app is known to be unused for six months. (Rhizome only knows for apps Windows records starts of.)"));
     else page.append(...this.appList(tree, now, f.games, this.on.canMove?.() ? "Games are big and you may still play them: moving one to another drive frees space without losing it. Press Move next to a game (Rhizome copies it, checks every byte, and you test it before the old copy goes)." : "Games are big and you may still play them: moving one to another drive frees space without losing it. Moving is not switched on in this build yet; for now, open a game to see where it is, or uninstall it from its launcher.", "No games found in this scan.", true));
     const next = this.step < 3 ? h("button", { class: "primary", onclick: () => this.goAndShow(tree, now, this.step + 1) }, `Next: ${STEPS[this.step]}`) : h("button", { class: "primary", onclick: () => this.on.home() }, "Done");
@@ -79,7 +86,7 @@ export class FreeView {
   }
 
   /** Step 1: what the checks offer, biggest first, ticked through the usual picking. */
-  private cleanup(tree: Tree, total: number): HTMLElement[] {
+  private cleanup(tree: Tree): HTMLElement[] {
     const roots: number[] = [];
     for (let c = tree.firstChild[0]; c >= 0; c = tree.nextSibling[c]) roots.push(c);
     const items = clearables(tree, roots);
@@ -89,28 +96,51 @@ export class FreeView {
     if (!pick?.enabled()) {
       out.push(h("p", { class: "warn" }, "Removing is not available right now (it needs the desktop app and a scan from the last hour). You can still look through the list."));
     }
-    const safe = items.filter((c) => c.risk === "safe").map((c) => c.node);
+    const { safe, probably_safe: look } = byVerdict(items);
+    const safeNodes = safe.items.map((c) => c.node);
     const ticked = this.on.picked();
     out.push(h("div", { class: "fr-sum" },
-      h("p", {}, h("b", {}, human(total)), ` in ${count(items.length)} places. "Safe" ones are made again by their apps; "Look first" ones usually are, but check them.`),
+      h("p", {}, "A cache is a copy an app keeps so it opens faster. The app makes it again when it needs it. Leftovers are what apps left behind when they were removed."),
       pick?.enabled() ? h("div", { class: "fr-actions" },
-        h("button", { onclick: () => { this.on.setPicked(safe, true); this.refresh(); } }, `Tick all safe (${count(safe.length)})`),
+        safe.items.length ? h("button", { onclick: () => { this.on.setPicked(safeNodes, true); this.refresh(); } }, `Tick all safe (${count(safeNodes.length)})`) : null,
         h("button", { onclick: () => { this.on.setPicked(items.map((c) => c.node), false); this.refresh(); } }, "Untick all"),
         h("button", { class: "primary", attrs: ticked.count ? {} : { disabled: "" }, onclick: () => this.on.review() }, ticked.count ? `Review and remove ${human(ticked.bytes)}…` : "Review and remove…")) : null));
-    const ul = h("ul", { class: "hm-list fr-list" });
-    for (const c of items.slice(0, 60)) ul.append(this.clearRow(tree, c));
-    out.push(ul);
-    if (items.length > 60) out.push(h("p", { class: "quiet" }, `…and ${count(items.length - 60)} smaller ones. Findings (top right) lists them all.`));
-    out.push(h("p", { class: "quiet" }, `Removed things wait ${this.on.retention()} days in a holding folder before they are deleted for good, so you can put them back.`));
+    // Safest first, each list with its own sum: they are never added up (D159).
+    const lists: [string, string, typeof safe][] = [
+      ["Can go", "Safe to remove.", safe],
+      ["Look first", "Usually fine to remove, but check each one before you tick it.", look],
+    ];
+    for (const [title, text, { items: list, bytes }] of lists) {
+      if (!list.length) continue;
+      const ul = h("ul", { class: "hm-list fr-list" });
+      for (const c of list.slice(0, 60)) ul.append(this.clearRow(tree, c));
+      out.push(h("section", { class: "hm-main" },
+        h("div", { class: "hm-h2" }, h("h2", {}, `${title}: ${human(bytes)}`), h("span", { class: "quiet" }, `${counted(list.length, "place")}. ${text}`)),
+        ul,
+        list.length > 60 ? h("p", { class: "quiet" }, `…and ${count(list.length - 60)} smaller ones. More, then Clean-up list, shows them all.`) : null));
+    }
+    out.push(h("p", { class: "quiet" }, `What you remove goes to Removed items. It is kept ${count(this.on.retention())} days, so you can put it back. Then it is deleted for good.`));
     return out;
   }
 
   private clearRow(tree: Tree, c: Clearable): HTMLElement {
-    const box = pickBox(this.on.pick, c.node, tree.names[c.node]);
+    const box = pickBox(this.on.pick, c.node, c.title);
     box?.addEventListener("change", () => setTimeout(() => this.refresh(), 0));
+    // The path is many hard words (F10): say whose it is, and keep the path one click away.
+    const owner = whose(tree, c.node);
+    const inUse = inUseNote(c.reason);
+    const place = h("details", { class: "quiet" }, h("summary", {}, "Where is it?"), h("span", { class: "path" }, tree.path(c.node)));
+    place.open = this.placesOpen.has(c.node);
+    place.addEventListener("toggle", () => {
+      if (place.open) this.placesOpen.add(c.node);
+      else this.placesOpen.delete(c.node);
+    });
     return h("li", { class: "fr-row" }, box ?? h("span", {}),
-      h("span", { class: "hm-what" }, h("b", {}, c.title), h("span", { class: "path" }, tree.path(c.node))),
-      h("span", { class: `fr-risk ${c.risk}` }, c.risk === "safe" ? "Safe" : "Look first"),
+      h("div", { class: "hm-what" }, h("b", {}, c.title),
+        owner && !c.title.toLowerCase().includes(owner.toLowerCase()) ? h("span", {}, owner) : null,
+        inUse ? h("span", {}, inUse) : null,
+        place),
+      h("span", { class: `fr-risk ${c.risk}` }, c.risk === "safe" ? "Can go" : "Look first"),
       h("span", { class: "hm-size" }, human(c.bytes)));
   }
 

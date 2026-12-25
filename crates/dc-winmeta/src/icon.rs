@@ -26,9 +26,13 @@ pub fn parse_icon_location(text: &str) -> Option<(String, i32)> {
         _ => (text, 0),
     };
     let file = file.trim().trim_matches('"').trim();
-    // Only real files: a full path with a drive or a share.
-    let full = file.as_bytes().get(1) == Some(&b':') || file.starts_with(r"\\");
-    (full && !file.is_empty()).then(|| (file.to_owned(), index))
+    // Only a full path on a drive. Never a server (`\\server\share`): opening one makes Windows
+    // sign in there, and the text can come from a scan file someone else made (D163).
+    let b = file.as_bytes();
+    let on_a_drive = b.first().is_some_and(u8::is_ascii_alphabetic)
+        && b.get(1) == Some(&b':')
+        && matches!(b.get(2), Some(b'\\' | b'/'));
+    on_a_drive.then(|| (file.to_owned(), index))
 }
 
 /// The icon at `location` (see [`parse_icon_location`]), `size` pixels wide (16 to 256).
@@ -70,6 +74,16 @@ mod tests {
             Some((r"C:\x\a, b\app.exe".into(), 0))
         );
         assert_eq!(parse_icon_location("app.exe,0"), None);
+        // Asking for a file on a server makes Windows sign in there: never for an icon (D163).
+        for away in [
+            r"\\server\s\a.ico",
+            r"//server/s/a.ico",
+            r"\\?\UNC\server\s\a.ico,0",
+            r"\\.\pipe\x",
+            "C:a.ico",
+        ] {
+            assert_eq!(parse_icon_location(away), None, "{away}");
+        }
         assert_eq!(parse_icon_location("  "), None);
         assert_eq!(parse_icon_location(r#""","#), None);
     }

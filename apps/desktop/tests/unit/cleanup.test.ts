@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildTree } from "../../src/core/build";
 import { checkView } from "../../src/core/format";
 import { makeDemo } from "../../src/core/demo";
-import { attach, daysLeft, detach, eligibility, notYourOwn, outermost } from "../../src/core/cleanup";
+import { attach, daysLeft, detach, eligibility, notYourOwn, outermost, placeName } from "../../src/core/cleanup";
 
 const tree = buildTree(checkView(makeDemo(20_000, 42, 1_762_000_000)));
 const find = (p: string): number => {
@@ -27,13 +27,15 @@ describe("which group a pick is in (same rules as the Rust side)", () => {
   });
 
   it("your own places: the same table as dc_protected::not_your_own", () => {
-    for (const own of ["C:\\Users\\me\\Downloads\\a.zip", "C:\\Users\\me\\Saved Games\\x", "C:\\Tools\\thing", "E:\\Movies\\old", "E:\\Users\\backup-of-me\\x"]) {
+    for (const own of ["C:\\Users\\me\\Downloads\\a.zip", "C:\\Tools\\thing", "E:\\Movies\\old", "E:\\Users\\backup-of-me\\x"]) {
       expect(notYourOwn(own), own).toBeNull();
     }
     for (const never of [
       "C:\\Program Files\\SomeTool", "C:\\Program Files (x86)\\Game\\x", "C:\\ProgramData\\Thing", "C:\\Windows\\System32",
       "C:\\$Recycle.Bin\\x", "C:\\Users", "C:\\Users\\me", "C:\\Users\\Default\\Desktop", "C:\\Users\\me\\AppData\\Local\\x",
       "C:\\Users\\me\\.ssh", "C:\\Users\\me\\NTUSER.DAT", "C:\\Users\\me\\OneDrive - Work\\a", "E:\\stuff\\AppData\\x", "C:\\",
+      // Stricter since D158: saved games, synced folders and mail are never the person's to pick.
+      "C:\\Users\\me\\Saved Games\\x", "C:\\Users\\me\\Dropbox\\x", "E:\\old\\mail.pst",
       "\\\\server\\share\\x", "relative", "/tmp/x",
     ]) {
       expect(notYourOwn(never), never).not.toBeNull();
@@ -74,5 +76,21 @@ describe("taking removed entries out of the picture and back", () => {
     expect(outermost(tree, [zip, dl])).toEqual([dl]);
     expect(daysLeft(0, 30, 29.5 * 86_400)).toBe(1);
     expect(daysLeft(0, 30, 31 * 86_400)).toBe(0);
+  });
+});
+
+describe("names of places", () => {
+  it("say whose a cache is, so three rows are not all called Cache", () => {
+    const app = "C:\\Users\\me\\AppData\\";
+    for (const [path, name] of [
+      [`${app}Local\\Spotify\\Data`, "Data (Spotify)"],
+      [`${app}Roaming\\discord\\Cache`, "Cache (discord)"],
+      [`${app}Roaming\\Microsoft\\Teams\\Cache`, "Cache (Teams)"],
+      [`${app}Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data`, "Cache_Data (Google)"],
+      [`${app}Local\\Temp`, "Temp"],
+      [`${app}Local\\npm-cache`, "npm-cache"],
+      ["C:\\Users\\me\\Downloads\\film.mkv", "film.mkv"],
+      ["C:\\Temp\\Cache", "Cache"],
+    ]) expect(placeName(path), path).toBe(name);
   });
 });

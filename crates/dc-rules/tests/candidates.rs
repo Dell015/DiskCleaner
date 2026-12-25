@@ -259,3 +259,93 @@ fn the_previous_installations_user_files_are_never_offered() {
         r.blocked
     );
 }
+
+#[test]
+fn what_must_stay_inside_an_old_files_folder_is_recorded() {
+    let files = [
+        f(r"Users\bob\AppData\Local\Temp\old.tmp", 100, 30),
+        f(r"Users\bob\AppData\Local\Temp\young.tmp", 900, 1),
+        f(
+            r"Users\bob\AppData\Local\Temp\x\User Data\Default\Cookies",
+            40,
+            30,
+        ),
+        // Not old yet, but it may be by the time the person removes the old files.
+        f(
+            r"Users\bob\AppData\Local\Temp\x\User Data\Default\Login Data",
+            40,
+            1,
+        ),
+        f(
+            r"Users\bob\AppData\Local\Temp\x\User Data\Default\Local Storage\leveldb\1.ldb",
+            40,
+            30,
+        ),
+        f(
+            r"Users\bob\AppData\Local\Temp\x\User Data\Default\Local Storage\leveldb\2.ldb",
+            40,
+            30,
+        ),
+        // Not inside anything offered: nothing to record.
+        f(
+            r"Users\bob\AppData\Local\Google\Chrome\User Data\Default\Cookies",
+            40,
+            400,
+        ),
+    ];
+    let r = run(&files);
+    assert_eq!(r.items.len(), 1, "{:?}", r.items);
+    assert_eq!(r.items[0].sizes.on_disk, 100);
+    let kept: Vec<(&str, &str, &str)> = r
+        .kept
+        .iter()
+        .map(|k| (k.path.as_str(), k.rule.as_str(), k.reason.as_str()))
+        .collect();
+    let base = r"C:\Users\bob\AppData\Local\Temp\x\User Data\Default";
+    // A folder that must stay is recorded once, not once per file in it.
+    assert_eq!(
+        kept,
+        [
+            (
+                format!(r"{base}\Cookies").as_str(),
+                "browser-cookies",
+                "browser_profile_data"
+            ),
+            (
+                format!(r"{base}\Local Storage").as_str(),
+                "browser-local-storage",
+                "browser_profile_data"
+            ),
+            (
+                format!(r"{base}\Login Data").as_str(),
+                "browser-logins",
+                "browser_profile_data"
+            ),
+        ]
+    );
+    assert!(r.kept.iter().all(|k| k.summary.contains("browser")));
+    // The same however the work is divided, and still there after the second look at the disk.
+    let scan = scan(&files);
+    let classifier = Classifier::builtin();
+    for split in [1usize, 2, 5, 9, usize::MAX] {
+        let divided =
+            dc_rules::find_candidates_split(&scan, &classifier, &FakeResolver::new(), NOW, split)
+                .unwrap();
+        assert_eq!(divided.kept, r.kept, "split at {split}");
+    }
+    let verified = dc_rules::verify(r.clone(), &classifier, &FakeResolver::new());
+    assert_eq!(verified.kept, r.kept);
+}
+
+#[test]
+fn nothing_is_recorded_as_staying_when_nothing_around_it_is_offered() {
+    let r = run(&[
+        f(r"Users\bob\AppData\Local\Temp\young.tmp", 900, 1),
+        f(
+            r"Users\bob\AppData\Local\Temp\x\User Data\Default\Cookies",
+            40,
+            30,
+        ),
+    ]);
+    assert!(r.items.is_empty() && r.kept.is_empty(), "{:?}", r.kept);
+}

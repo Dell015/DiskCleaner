@@ -252,10 +252,13 @@ mod cleaning {
     const OFF: &str = "Removing is not in this build of Rhizome yet.";
 
     /// Remove picked items: each is grouped again from the latest scan, then the engine checks
-    /// the disk and moves it into its holding folder. `on_progress` gets (done, total).
+    /// the disk and moves it into its holding folder. `keep_days` is how long the person was told
+    /// it is kept (recorded with it, so a shorter setting later does not cut it short).
+    /// `on_progress` gets (done, total).
     #[tauri::command]
     pub async fn remove_items(
         picks: Vec<Pick>,
+        keep_days: Option<u32>,
         on_progress: Channel<(usize, usize)>,
         last: State<'_, LastScan>,
         running: State<'_, Running>,
@@ -289,7 +292,7 @@ mod cleaning {
         }
         #[cfg(not(feature = "cleaning"))]
         {
-            let _ = (picks, on_progress, ins);
+            let _ = (picks, keep_days, on_progress, ins);
             Err(OFF.to_owned())
         }
         #[cfg(feature = "cleaning")]
@@ -316,21 +319,33 @@ mod cleaning {
                         ),
                         None => eligibility(&ins, &p.path),
                     };
-                    let (group, title, reason) = match judged {
+                    let (group, title, reason, older_than_days) = match judged {
                         Eligibility::Never { why } => {
                             out.skipped.push((p.path, why));
                             continue;
                         }
-                        Eligibility::Safe { title, reason } => (Group::Safe, title, reason),
-                        Eligibility::ProbablySafe { title, reason } => {
-                            (Group::ProbablySafe { checked: p.checked }, title, reason)
-                        }
+                        Eligibility::Safe {
+                            title,
+                            reason,
+                            min_age_days,
+                        } => (Group::Safe, title, reason, min_age_days),
+                        Eligibility::ProbablySafe {
+                            title,
+                            reason,
+                            min_age_days,
+                        } => (
+                            Group::ProbablySafe { checked: p.checked },
+                            title,
+                            reason,
+                            min_age_days,
+                        ),
                         Eligibility::YourCall => (
                             Group::YourCall {
                                 understood: p.understood,
                             },
                             "Your own files".to_owned(),
                             "your_call".to_owned(),
+                            None,
                         ),
                     };
                     // Left behind: the uninstaller changed the folder after the scan, so its
@@ -346,10 +361,24 @@ mod cleaning {
                         title,
                         reason,
                         newest_at_scan: newest,
+                        older_than_days,
+                        // Files inside that a rule says not to touch stay where they are. (What an
+                        // uninstalled app left behind goes whole: the person confirmed that.)
+                        keep: if p.left_behind_of.is_some() {
+                            Vec::new()
+                        } else {
+                            ins.find(&p.path)
+                                .map(|i| ins.kept_inside(i))
+                                .unwrap_or_default()
+                                .into_iter()
+                                .map(std::path::PathBuf::from)
+                                .collect()
+                        },
                     });
                 }
                 let outcome = on::with_engine(|e| {
-                    e.remove(&items, |done, total| {
+                    let keep_days = keep_days.map(|d| d.clamp(1, 365));
+                    e.remove_for(&items, keep_days, |done, total| {
                         let _ = on_progress.send((done, total));
                     })
                 })?;
@@ -562,7 +591,7 @@ mod cleaning {
         tauri::async_runtime::spawn_blocking(move || {
             paths
                 .iter()
-                .map(|p| std::fs::symlink_metadata(p).is_ok())
+                .map(|p| dc_api::system::is_on_a_drive(p) && std::fs::symlink_metadata(p).is_ok())
                 .collect()
         })
         .await
@@ -578,6 +607,9 @@ mod cleaning {
             paths
                 .iter()
                 .map(|p| {
+                    if !dc_api::system::is_on_a_drive(p) {
+                        return None;
+                    }
                     let top = std::fs::symlink_metadata(p).ok()?;
                     if !top.is_dir() {
                         return Some((top.len(), 1));
@@ -904,6 +936,26 @@ fn is_drive_root(path: String) -> bool {
         .unwrap_or(false)
 }
 
+/// A drive's size and free space in bytes, as Windows counts them now.
+#[derive(Serialize)]
+struct DriveSpace {
+    total: u64,
+    free: u64,
+}
+
+/// The size and free space of the drive holding `path`, for Home (F02, D155). Read-only; `None`
+/// when Windows cannot say (or on other systems).
+#[tauri::command]
+fn drive_space(path: String) -> Option<DriveSpace> {
+    if !dc_api::system::is_on_a_drive(&path) {
+        return None;
+    }
+    dc_api::system::volume_usage(std::path::Path::new(&path)).map(|(total, used)| DriveSpace {
+        total,
+        free: total.saturating_sub(used),
+    })
+}
+
 /// A place worth scanning.
 #[derive(Serialize)]
 struct Suggestion {
@@ -976,6 +1028,7 @@ fn main() {
             start_scan,
             cancel_scan,
             is_drive_root,
+            drive_space,
             suggested_folders,
             save_scan,
             find_dupes,

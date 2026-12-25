@@ -3,7 +3,7 @@
 //! Nothing here changes anything; a candidate is only a suggestion.
 
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,23 @@ pub struct Blocked {
     pub because: String,
 }
 
+/// Something a Don't touch rule names, or a game's saved progress, inside a folder that is offered
+/// for its old files only.
+/// The offer does not count it, and it must stay when the old files around it go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    /// The file, or the outermost folder the rule names (it stands for everything in it).
+    pub node: NodeId,
+    /// Full path.
+    pub path: String,
+    /// Id of the Don't touch rule ("saved-games" for saved games no rule names).
+    pub rule: String,
+    /// Its stable reason id.
+    pub reason: String,
+    /// Its sentence for people.
+    pub summary: String,
+}
+
 /// How much work the search did (for finding slow steps; never part of a comparison).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Work {
@@ -96,6 +113,8 @@ pub struct Candidates {
     pub items: Vec<Candidate>,
     /// Matches that were refused because of what they contain.
     pub blocked: Vec<Blocked>,
+    /// What must stay inside the folders offered for their old files only, sorted by path.
+    pub kept: Vec<Kept>,
     /// Totals of the `Safe` candidates.
     pub safe: Sizes,
     /// Totals of the `ProbablySafe` candidates.
@@ -151,6 +170,8 @@ fn blocker_inside(
                 .protected
             {
                 Some("something protected".to_owned())
+            } else if dc_protected::game_saves_name(&node.name).is_some() {
+                Some("saved games".to_owned())
             } else {
                 // A folder a Don't touch rule names (saves, sign-ins, uploads) inside an offered
                 // folder: the rule wins over the parent's offer, not only over its own node.
@@ -180,14 +201,21 @@ pub fn child_lists(tree: &Tree) -> Vec<Vec<NodeId>> {
     children
 }
 
+/// The matched rule that gave the classification its risk: its place in the pack, and the rule.
 fn pick_rule<'a>(
     classifier: &'a Classifier,
     c: &Classification,
-) -> Option<&'a crate::pack::CompiledRule> {
+) -> Option<(usize, &'a crate::pack::CompiledRule)> {
     c.rules
         .iter()
-        .filter_map(|id| classifier.rules().iter().find(|r| &r.rule.id == id))
-        .find(|r| r.rule.risk == c.risk)
+        .filter_map(|id| {
+            classifier
+                .rules()
+                .iter()
+                .enumerate()
+                .find(|(_, r)| &r.rule.id == id)
+        })
+        .find(|(_, r)| r.rule.risk == c.risk)
 }
 
 /// Keep only the outermost refusal of each rule: a refused folder inside another refused
@@ -218,6 +246,10 @@ struct Partial {
     blocked: Vec<Blocked>,
     /// Old files grouped by (group folder, rule).
     groups: BTreeMap<(NodeId, String), Candidate>,
+    /// Everything a Don't touch rule names, with the rule's place in the pack.
+    dont_touch: Vec<(NodeId, usize)>,
+    /// Files and folders with a game's saved progress. Nothing in them is ever offered (D163).
+    saves: Vec<NodeId>,
     work: Work,
 }
 
@@ -226,6 +258,8 @@ impl Partial {
     fn merge(mut self, other: Partial) -> Partial {
         self.items.extend(other.items);
         self.blocked.extend(other.blocked);
+        self.dont_touch.extend(other.dont_touch);
+        self.saves.extend(other.saves);
         for (key, group) in other.groups {
             match self.groups.entry(key) {
                 Entry::Vacant(slot) => {
@@ -271,83 +305,93 @@ fn visit(ctx: &Ctx<'_>, id: NodeId, path: &str, part: &mut Partial) -> bool {
     let result = ctx.classifier.classify(path, &facts, ctx.resolver, ctx.now);
     part.work.classified += 1;
     part.work.classify_micros += micros(started);
-    if result.risk != Risk::DontTouch {
-        if let Some(rule) = pick_rule(ctx.classifier, &result) {
-            if facts.is_dir {
-                let started = std::time::Instant::now();
-                let inside = blocker_inside(
-                    ctx.tree,
-                    ctx.children,
-                    id,
-                    path,
-                    ctx.classifier,
-                    ctx.now,
-                    &mut part.work.inspected,
-                );
-                part.work.inspect_micros += micros(started);
-                match inside {
-                    None => {
-                        part.items.push(Candidate {
-                            node: id,
-                            path: path.to_owned(),
-                            risk: result.risk,
-                            rule: rule.rule.id.clone(),
-                            reason: rule.rule.reason.clone(),
-                            summary: rule.rule.summary.clone(),
-                            sizes: Sizes {
-                                logical: node.agg.total_logical,
-                                on_disk: node.agg.total_on_disk,
-                                files: node.agg.file_count,
-                            },
-                            partial: false,
-                        });
-                        return false; // everything below is part of this item
-                    }
-                    Some(because) => part.blocked.push(Blocked {
+    if result.risk == Risk::DontTouch {
+        if let Some((rule, _)) = pick_rule(ctx.classifier, &result) {
+            part.dont_touch.push((id, rule));
+        }
+    }
+    // By name, a file or a folder, as the removal engine does.
+    if dc_protected::game_saves_name(&node.name).is_some() {
+        part.saves.push(id);
+        return false;
+    }
+    if result.risk == Risk::DontTouch {
+        // Nothing to offer here.
+    } else if let Some((_, rule)) = pick_rule(ctx.classifier, &result) {
+        if facts.is_dir {
+            let started = std::time::Instant::now();
+            let inside = blocker_inside(
+                ctx.tree,
+                ctx.children,
+                id,
+                path,
+                ctx.classifier,
+                ctx.now,
+                &mut part.work.inspected,
+            );
+            part.work.inspect_micros += micros(started);
+            match inside {
+                None => {
+                    part.items.push(Candidate {
+                        node: id,
                         path: path.to_owned(),
-                        rule: rule.rule.id.clone(),
-                        because,
-                    }),
-                }
-            } else if node.counted {
-                // Group old files under the folder their rule names.
-                let up = path
-                    .trim_start_matches(|c| c != '\\')
-                    .split('\\')
-                    .filter(|p| !p.is_empty())
-                    .count()
-                    .saturating_sub(rule.pattern.len());
-                let mut group = id;
-                let mut group_path = path.to_owned();
-                for _ in 0..up {
-                    if let Some(parent) = ctx.tree.get(group).and_then(|n| n.parent) {
-                        group = parent;
-                    }
-                    if let Some(cut) = group_path.rfind('\\') {
-                        group_path.truncate(cut);
-                    }
-                }
-                let entry = part
-                    .groups
-                    .entry((group, rule.rule.id.clone()))
-                    .or_insert_with(|| Candidate {
-                        node: group,
-                        path: group_path,
                         risk: result.risk,
                         rule: rule.rule.id.clone(),
                         reason: rule.rule.reason.clone(),
                         summary: rule.rule.summary.clone(),
-                        sizes: Sizes::default(),
-                        partial: group != id || rule.rule.min_age_days.is_some(),
+                        sizes: Sizes {
+                            logical: node.agg.total_logical,
+                            on_disk: node.agg.total_on_disk,
+                            files: node.agg.file_count,
+                        },
+                        partial: false,
                     });
-                entry.risk = Risk::escalate_all([entry.risk, result.risk]);
-                entry.sizes.add(Sizes {
-                    logical: node.logical_size,
-                    on_disk: node.size_on_disk,
-                    files: 1,
-                });
-                return false;
+                    return false; // everything below is part of this item
+                }
+                Some(because) => part.blocked.push(Blocked {
+                    path: path.to_owned(),
+                    rule: rule.rule.id.clone(),
+                    because,
+                }),
             }
+        } else if node.counted {
+            // Group old files under the folder their rule names.
+            let up = path
+                .trim_start_matches(|c| c != '\\')
+                .split('\\')
+                .filter(|p| !p.is_empty())
+                .count()
+                .saturating_sub(rule.pattern.len());
+            let mut group = id;
+            let mut group_path = path.to_owned();
+            for _ in 0..up {
+                if let Some(parent) = ctx.tree.get(group).and_then(|n| n.parent) {
+                    group = parent;
+                }
+                if let Some(cut) = group_path.rfind('\\') {
+                    group_path.truncate(cut);
+                }
+            }
+            let entry = part
+                .groups
+                .entry((group, rule.rule.id.clone()))
+                .or_insert_with(|| Candidate {
+                    node: group,
+                    path: group_path,
+                    risk: result.risk,
+                    rule: rule.rule.id.clone(),
+                    reason: rule.rule.reason.clone(),
+                    summary: rule.rule.summary.clone(),
+                    sizes: Sizes::default(),
+                    partial: group != id || rule.rule.min_age_days.is_some(),
+                });
+            entry.risk = Risk::escalate_all([entry.risk, result.risk]);
+            entry.sizes.add(Sizes {
+                logical: node.logical_size,
+                on_disk: node.size_on_disk,
+                files: 1,
+            });
+            return false;
         }
     }
     facts.is_dir
@@ -369,6 +413,90 @@ fn push_children(ctx: &Ctx<'_>, id: NodeId, path: &str, push: &mut dyn FnMut((No
             push((child, join(path, &c.name)));
         }
     }
+}
+
+/// What must stay inside the folders that are offered for their old files only: a rule with an age
+/// limit finds single files, so (unlike for a whole folder) a Don't touch rule's file inside does
+/// not stop the offer. It is listed here instead, so that whoever acts on the offer leaves it.
+/// Of a folder that must stay only the folder itself is listed, not everything in it.
+fn kept_inside_offers(
+    tree: &Tree,
+    root_text: &str,
+    classifier: &Classifier,
+    items: &[Candidate],
+    dont_touch: Vec<(NodeId, usize)>,
+    saves: Vec<NodeId>,
+) -> Vec<Kept> {
+    let aged = |c: &Candidate| {
+        let rule = classifier.rules().iter().find(|r| r.rule.id == c.rule);
+        rule.is_some_and(|r| r.rule.min_age_days.is_some())
+    };
+    let offered: HashSet<NodeId> = items.iter().filter(|c| aged(c)).map(|c| c.node).collect();
+    if offered.is_empty() {
+        return Vec::new();
+    }
+    // A rule's own sentence wins over the general one for saved games.
+    let named: HashMap<NodeId, Option<usize>> = saves
+        .into_iter()
+        .map(|node| (node, None))
+        .chain(
+            dont_touch
+                .into_iter()
+                .map(|(node, rule)| (node, Some(rule))),
+        )
+        .collect();
+    let mut kept: Vec<Kept> = Vec::new();
+    for (&node, &rule) in &named {
+        let mut inside = false;
+        let mut at = tree.get(node).and_then(|n| n.parent);
+        while let Some(folder) = at {
+            if named.contains_key(&folder) {
+                inside = false; // that folder stands for this one
+                break;
+            }
+            inside |= offered.contains(&folder);
+            at = tree.get(folder).and_then(|n| n.parent);
+        }
+        if !inside {
+            continue;
+        }
+        let (id, reason, summary) = match rule.and_then(|r| classifier.rules().get(r)) {
+            Some(r) => (
+                r.rule.id.as_str(),
+                r.rule.reason.as_str(),
+                r.rule.summary.as_str(),
+            ),
+            None => (
+                "saved-games",
+                "saved_games",
+                "Saved games: removing them removes your progress",
+            ),
+        };
+        kept.push(Kept {
+            node,
+            path: path_of(tree, root_text, node),
+            rule: id.to_owned(),
+            reason: reason.to_owned(),
+            summary: summary.to_owned(),
+        });
+    }
+    kept.sort_by(|a, b| a.path.cmp(&b.path));
+    kept
+}
+
+/// The full path of one entry, spelled as the walk spells it.
+fn path_of(tree: &Tree, root_text: &str, id: NodeId) -> String {
+    let mut names: Vec<&str> = Vec::new();
+    let mut at = tree.get(id);
+    while let Some(node) = at {
+        let Some(parent) = node.parent else { break };
+        names.push(&node.name);
+        at = tree.get(parent);
+    }
+    names
+        .iter()
+        .rev()
+        .fold(root_text.to_owned(), |path, name| join(&path, name))
 }
 
 /// The first few thousand items are walked in one go, breadth first, to get many separate
@@ -457,6 +585,14 @@ pub fn find_candidates_split(
         ..Candidates::default()
     };
     out.items.extend(part.groups.into_values());
+    out.kept = kept_inside_offers(
+        &tree,
+        &root_text,
+        classifier,
+        &out.items,
+        part.dont_touch,
+        part.saves,
+    );
     out.items.sort_by(|a, b| {
         b.sizes
             .on_disk
@@ -549,6 +685,7 @@ pub fn verify(
     let mut out = Candidates {
         work: candidates.work,
         blocked: candidates.blocked,
+        kept: candidates.kept,
         ..Candidates::default()
     };
     for item in candidates.items {

@@ -27,23 +27,45 @@ pub struct Facts {
 /// never entered.
 #[must_use]
 pub fn is_link(meta: &Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        const OFFLINE: u32 = 0x1000;
-        const RECALL_ON_OPEN: u32 = 0x4_0000;
-        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
-        if meta.file_attributes()
-            & (REPARSE_POINT | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS)
-            != 0
-        {
-            return true;
+    meta.file_type().is_symlink() || is_reparse(meta)
+}
+
+/// Is a folder above `path` a link (or something that is not a folder)? Looked at from the drive
+/// down, so nothing behind a link is ever touched: one on a prepared USB stick could point to a
+/// server, and only looking there makes Windows sign in (D163).
+#[must_use]
+pub fn link_above(path: &Path) -> bool {
+    let mut above: Vec<&Path> = path.ancestors().skip(1).collect();
+    above.reverse();
+    for folder in above.into_iter().filter(|p| !p.as_os_str().is_empty()) {
+        match fs::symlink_metadata(folder) {
+            Ok(m) if is_link(&m) || !m.is_dir() => return true,
+            Ok(_) => {}
+            Err(_) => return false, // nothing there, so nothing below it either
         }
     }
+    false
+}
+
+/// Is something at `path` (a link counts as itself), without looking through any link?
+#[must_use]
+pub fn is_there(path: &Path) -> bool {
+    !link_above(path) && fs::symlink_metadata(path).is_ok()
+}
+
+#[cfg(windows)]
+fn is_reparse(meta: &Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const REPARSE_POINT: u32 = 0x400;
+    const OFFLINE: u32 = 0x1000;
+    const RECALL_ON_OPEN: u32 = 0x4_0000;
+    const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+    meta.file_attributes() & (REPARSE_POINT | OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS) != 0
+}
+
+/// Other systems have only symlinks (checked above).
+#[cfg(not(windows))]
+fn is_reparse(_meta: &Metadata) -> bool {
     false
 }
 
@@ -185,6 +207,34 @@ fn has_other_names(meta: &fs::Metadata) -> bool {
         let _ = meta;
         false
     }
+}
+
+/// Bytes and files at `path` now (a file, or everything in a folder; links are not entered).
+/// Nothing there counts as nothing.
+#[must_use]
+pub fn size_now(path: &Path) -> (u64, u64) {
+    let len = |p: &Path| fs::symlink_metadata(p).map_or(0, |m| m.len());
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() && !is_link(&m) => {
+            let files = files_inside(path);
+            (
+                files.iter().map(|rel| len(&path.join(rel))).sum(),
+                files.len() as u64,
+            )
+        }
+        Ok(m) => (m.len(), 1),
+        Err(_) => (0, 0),
+    }
+}
+
+/// The size of the file at `path` if it was last changed at `limit` (Unix seconds) or before.
+/// `None` for a newer file, and for one whose time cannot be read: unknown counts as new, as in
+/// the rules that find old files (`dc_rules`).
+#[must_use]
+pub fn old_file(path: &Path, limit: i64) -> Option<u64> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    let changed = mtime(&meta);
+    (meta.is_file() && !is_link(&meta) && changed > 0 && changed <= limit).then_some(meta.len())
 }
 
 /// Every file inside a folder, relative to it (for moving file by file). Links are left out

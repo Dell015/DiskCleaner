@@ -23,8 +23,9 @@ pub trait Ops: Sync {
     /// Delete a folder and everything in it, without following links. Only ever called on a
     /// folder inside a holding folder (checked by the caller).
     fn remove_tree(&self, path: &Path) -> io::Result<()>;
-    /// A new holding folder: hidden, and on Windows readable only by its owner, SYSTEM and
-    /// administrators. Best effort (drives without permissions, like FAT, cannot do it).
+    /// A holding folder: hidden, and on Windows usable only by its owner, SYSTEM and
+    /// administrators. An error means others could change what is in it, so nothing may go into
+    /// it. Drives that keep no permissions (FAT, exFAT) are only hidden, without an error.
     fn protect_dir(&self, path: &Path) -> io::Result<()>;
 }
 

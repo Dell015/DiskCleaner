@@ -177,12 +177,15 @@ const CAT_WORDS: Record<string, string> = {
   temporary: "temporary files", other: "other files",
 };
 
+/** ", changed 2025-10-01", or nothing when Windows gave no date. */
+const changed = (secs: number): string => (secs ? `, changed ${date(secs)}` : "");
+
 /** What the scan shows about something nothing explains. Bounded: at most 200,000 entries are read. */
 export function clues(tree: Tree, i: number): string[] {
   const out: string[] = [];
   if (tree.kind[i] !== KIND.dir) {
     const dot = tree.names[i].lastIndexOf(".");
-    out.push(dot > 0 ? `A .${tree.names[i].slice(dot + 1).toLowerCase()} file of ${human(tree.agg[i])}, changed ${date(tree.mtime[i])}.` : `A file of ${human(tree.agg[i])} without a type, changed ${date(tree.mtime[i])}.`);
+    out.push(dot > 0 ? `A .${tree.names[i].slice(dot + 1).toLowerCase()} file of ${human(tree.agg[i])}${changed(tree.mtime[i])}.` : `A file of ${human(tree.agg[i])} without a type${changed(tree.mtime[i])}.`);
     return out;
   }
   const byCat = new Map<string, number>();
@@ -206,7 +209,7 @@ export function clues(tree: Tree, i: number): string[] {
     const top = exes.sort((a, b) => b[1] - a[1]).slice(0, 3).map(([n]) => n);
     out.push(`Programs inside: ${top.join(", ")}${exes.length > 3 ? ` and ${count(exes.length - 3)} more` : ""}. Their names often say which app this is.`);
   }
-  out.push(`${count(tree.files[i])} files; last changed ${date(tree.newest[i])}.`);
+  out.push(`${count(tree.files[i])} files${tree.newest[i] ? `; last changed ${date(tree.newest[i])}` : ""}.`);
   if (budget <= 0) out.push("(Only part of it was looked at: it is very big.)");
   return out;
 }

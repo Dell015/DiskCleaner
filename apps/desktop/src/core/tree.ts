@@ -52,6 +52,8 @@ export class Tree {
   private dirs = 0;
   /** Bumped on every change, so views know when to refresh. */
   version = 0;
+  /** When a saved scan was made (seconds; 0: a scan of this session). Ages are counted from it. */
+  asOf = 0;
 
   constructor(
     capacity: number,

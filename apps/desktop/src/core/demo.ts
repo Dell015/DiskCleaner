@@ -77,7 +77,8 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   const pc = b.dir(-1, "This PC", 0);
   const c = b.dir(pc, "C:\\", 0);
 
-  // Windows: many small system files, one big update cache.
+  // Windows: many small system files, one big update cache. Nothing in it is offered: the real
+  // app protects the whole Windows folder (dc-protected/src/list.rs; checked in refused.test.ts).
   const win = b.dir(c, "Windows", 5, 8);
   b.owner(win, "Windows", "windows");
   const sys32 = b.dir(win, "System32", 5, 8);
@@ -92,10 +93,8 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   const sd = b.dir(win, "SoftwareDistribution", 3);
   const sdd = b.dir(sd, "Download", 3);
   for (let i = 0; i < n(6); i++) b.files(b.dir(sdd, `${(r() * 1e16).toString(16)}`, 20), 15, CAT.other, 30_000_000, 20, 1.5);
-  b.mark(sdd, { risk: "probably_safe", source: "rule", title: "Windows Update downloads", reason: "update_cache", detail: "rule windows_update_download", evidence: [], offered: true });
   const wtemp = b.dir(win, "Temp", 2);
   b.files(wtemp, n(400), CAT.temp, 80_000, 10, 2);
-  b.mark(wtemp, { risk: "safe", source: "rule", title: "Windows temporary files", reason: "temp", detail: "rule windows_temp", evidence: [], offered: true });
   const inst = b.dir(win, "Installer", 100, 16);
   b.files(inst, n(120), CAT.installer, 25_000_000, 400, 1.3);
   b.files(b.dir(win, "Fonts", 400), n(300), CAT.other, 300_000, 900);
@@ -180,7 +179,7 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   const temp = b.dir(local, "Temp", 0);
   b.files(temp, n(2000), CAT.temp, 60_000, 30, 2);
   for (let i = 0; i < n(40); i++) b.files(b.dir(temp, `tmp${i.toString(36)}`, 40), 3 + Math.floor(r() * 20), CAT.temp, 200_000, 40, 2);
-  b.mark(temp, { risk: "safe", source: "rule", title: "Your temporary files", reason: "temp", detail: "rule user_temp", evidence: [], offered: true });
+  b.mark(temp, { risk: "safe", source: "rule", title: "Your temporary files", reason: "temp_files", detail: "rule user_temp", evidence: [], offered: true });
   const chrome = b.dir(b.dir(local, "Google", 1), "Chrome", 1);
   b.owner(chrome, "Google Chrome", "app", "Google LLC");
   const ud = b.dir(b.dir(chrome, "User Data", 1), "Default", 1);

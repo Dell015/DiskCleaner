@@ -193,6 +193,11 @@ fn never_safe_table() {
         r"",
         r"C:\Users\bob\AppData\Roaming\Exodus\a",
         r"C:\Users\bob\Saved Games\game\save.dat",
+        // Not a cache to clear: these hold files that are not uploaded yet (F06).
+        r"C:\Users\bob\AppData\Local\pCloud\Cache\cached",
+        r"C:\Users\bob\AppData\Local\Google\DriveFS\Logs\a.log",
+        // Mail in a Temp folder is still mail (F07).
+        r"C:\Users\bob\AppData\Local\Temp\backup.pst",
     ] {
         for age in [0, 400] {
             assert_eq!(risk(p, &file(age)), Risk::DontTouch, "{p}");

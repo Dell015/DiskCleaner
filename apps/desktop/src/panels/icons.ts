@@ -10,6 +10,7 @@ export function shapeIcon(look: Pick<Look, "color" | "ringColor" | "ringSize" | 
   const svg = document.createElementNS(NS, "svg");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
+  svg.style.setProperty("--px", String(size)); // style.css: grows with the text size
   svg.setAttribute("viewBox", "-1 -1 2 2");
   svg.setAttribute("aria-hidden", "true");
   svg.classList.add("shape");

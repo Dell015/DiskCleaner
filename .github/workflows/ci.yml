@@ -1,9 +1,13 @@
 name: CI
 
+# Runs on every push to main and every pull request. The release workflow also calls this file
+# (`workflow_call`), so a release always goes through exactly these checks: add a check here and
+# releases get it too.
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -11,6 +15,11 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Actions are pinned to full commit SHAs (a tag can be moved to other code, a SHA cannot). To
+# update one: open its Releases page, copy the commit SHA of the new version, change the comment.
+#
+# `if: ${{ !cancelled() }}` lets the later checks run after one has failed, so one red run shows
+# every problem instead of only the first. The job is still red.
 jobs:
   check:
     name: check (${{ matrix.os }})
@@ -20,8 +29,12 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest]
     steps:
-      # TODO: pin third-party actions to full commit SHAs once Dependabot is set up.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy --no-self-update
       - name: Linux libraries for the desktop window (Tauri)
@@ -31,19 +44,28 @@ jobs:
         working-directory: apps/desktop
         run: npm ci && npm run build
       - run: cargo fmt --all --check
+        if: ${{ !cancelled() }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
+        if: ${{ !cancelled() }}
       - run: cargo build --workspace
+        if: ${{ !cancelled() }}
       - run: cargo test --workspace
-      - name: Removal engine (feature-gated, tested on temporary folders only)
-        run: |
-          cargo clippy -p dc-quarantine --features destructive-actions --all-targets -- -D warnings
-          cargo test -p dc-quarantine --features destructive-actions
+        if: ${{ !cancelled() }}
+      # Two steps, not one: on Windows a step with several commands only reports the last one.
+      - name: Removal engine, lint (feature-gated)
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p dc-quarantine --features destructive-actions --all-targets -- -D warnings
+      - name: Removal engine, tests (feature-gated, on temporary folders only)
+        if: ${{ !cancelled() }}
+        run: cargo test -p dc-quarantine --features destructive-actions
 
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - run: cargo install --locked cargo-deny
       - run: cargo deny check
 
@@ -54,11 +76,15 @@ jobs:
       run:
         working-directory: apps/desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
       - run: npm ci
       - run: npm audit --audit-level=high
       - run: npm test
+        if: ${{ !cancelled() }}
       - run: npm run build
+        if: ${{ !cancelled() }}

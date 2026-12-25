@@ -97,6 +97,7 @@ export class LiveTree {
       const offered = m.offered && m.risk !== "dont_touch" && m.source !== "refused";
       const mark: Mark = { node: i, risk: m.risk as RiskId, source: m.source, title: m.title, reason: m.reason, detail: m.detail, evidence: m.evidence ?? [], offered, bytes: m.bytes };
       if (m.confidence) mark.confidence = m.confidence;
+      if (m.min_age_days !== undefined) mark.min_age_days = m.min_age_days;
       const old = markOf.get(i);
       if (old === undefined || markRank(mark) > markRank(marks[old])) markOf.set(i, marks.length);
       marks.push(mark);

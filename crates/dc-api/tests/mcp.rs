@@ -266,6 +266,28 @@ fn the_report_is_markdown_without_contents() {
 }
 
 #[test]
+fn the_report_hides_the_windows_user_name() {
+    use dc_api::report::markdown_for;
+    // Without the folder to hide, the name would be in it: the scan has things in bob's folder.
+    assert!(ins().find(r"C:\Users\bob\Downloads").is_some());
+    for home in [r"C:\Users\bob", r"c:\users\BOB\"] {
+        let md = markdown_for(&ins(), Some(home));
+        assert!(!md.to_lowercase().contains("bob"), "{md}");
+        assert!(md.contains(r"%USERPROFILE%\AppData\Local\Temp"), "{md}");
+        assert!(md.contains("your user name is hidden"), "{md}");
+    }
+    // Someone else's folder with a similar name is not half hidden.
+    let md = markdown_for(&ins(), Some(r"C:\Users\bo"));
+    assert!(md.contains(r"C:\Users\bob\AppData"), "{md}");
+    // If Rhizome cannot tell which folder to hide, there is no report (as for the AI, D149).
+    for home in [None, Some(""), Some(r"C:\")] {
+        let md = markdown_for(&ins(), home);
+        assert!(!md.contains("bob") && !md.contains("Steam"), "{md}");
+        assert!(md.starts_with("# Rhizome scan report"), "{md}");
+    }
+}
+
+#[test]
 fn the_data_folder_serves_only_when_allowed_and_logs_questions() {
     use dc_api::datadir;
     let dir = tempfile::Builder::new()
@@ -334,6 +356,12 @@ fn the_user_name_never_reaches_the_ai() {
     .unwrap();
     let md = read["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(!md.to_lowercase().contains("users\\bob") && md.contains("%USERPROFILE%"));
+    // Reading the report is in the log too, like every question (D163).
+    assert!(
+        source.1.iter().any(|t| t == "resources/read"),
+        "{:?}",
+        source.1
+    );
 }
 
 #[test]

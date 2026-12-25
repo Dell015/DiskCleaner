@@ -8,7 +8,8 @@
 //!   move cannot redirect it: the move acts on what was opened and checked.
 //! - [`hide_and_protect`]: a new holding folder is hidden and only its owner, SYSTEM and
 //!   administrators may use it (a drive-root folder would otherwise inherit "Authenticated
-//!   Users: Modify" and other local users could plant links in it).
+//!   Users: Modify" and other local users could plant links in it). A folder that another user of
+//!   this PC made is refused: its owner could always change the permissions back (D163).
 //! - Moving an app (B11, D141): [`make_junction`] (a new folder made into a junction to the
 //!   app's new place), [`read_junction`] (where one points), [`open_alone`] (is a file in use?),
 //!   [`volume`] (file system, free space, removable or network), [`drive_letters`].
@@ -67,8 +68,8 @@ struct Handle(HANDLE);
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: `self.0` is a handle returned by CreateFileW that was not closed yet; it is
-        // closed exactly once, here.
+        // SAFETY: `self.0` is a handle returned by CreateFileW or OpenProcessToken that was not
+        // closed yet; it is closed exactly once, here.
         unsafe {
             CloseHandle(self.0);
         }
@@ -220,7 +221,137 @@ pub fn is_network_drive(letter: char) -> bool {
     unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
 }
 
-/// Hide a new holding folder and let only its owner, SYSTEM and administrators use it.
+/// Does the drive holding `path` keep permissions (NTFS, ReFS)? FAT and exFAT (USB sticks) do not,
+/// so nothing there can be made private. Unknown counts as yes, so a failure stops the removal.
+fn keeps_permissions(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeInformationW;
+    const FILE_PERSISTENT_ACLS: u32 = 0x8;
+    let Some(letter) = crate::places::drive_of(path) else {
+        return true;
+    };
+    let root: Vec<u16> = format!("{letter}:\\")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut flags = 0u32;
+    // SAFETY: `root` is NUL-terminated; only the flags are asked for, into a writable u32; every
+    // other output is null with a length of 0.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            root.as_ptr(),
+            ptr::null_mut(),
+            0,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            &mut flags,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    ok == 0 || flags & FILE_PERSISTENT_ACLS != 0
+}
+
+/// Was `path` made by the person running this program (or by Windows or an administrator, who can
+/// do anything here already)? Read-only.
+fn made_by_us(path: &Path) -> io::Result<bool> {
+    use windows_sys::Win32::Security::{
+        EqualSid, GetFileSecurityW, GetSecurityDescriptorOwner, GetTokenInformation,
+        IsWellKnownSid, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        OWNER_SECURITY_INFORMATION, TOKEN_QUERY, TOKEN_USER,
+    };
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    /// Room for `bytes`, aligned for the structures Windows writes there.
+    fn room(bytes: u32) -> Vec<u64> {
+        vec![0u64; (bytes as usize).div_ceil(8)]
+    }
+
+    let name = wide(path);
+    let mut need = 0u32;
+    // SAFETY: `name` is NUL-terminated; with a length of 0 nothing is written but `need`.
+    unsafe {
+        GetFileSecurityW(
+            name.as_ptr(),
+            OWNER_SECURITY_INFORMATION,
+            ptr::null_mut(),
+            0,
+            &mut need,
+        );
+    }
+    if need == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut security = room(need);
+    let sd: PSECURITY_DESCRIPTOR = security.as_mut_ptr().cast();
+    // SAFETY: `security` is writable for at least `need` bytes.
+    let ok = unsafe {
+        GetFileSecurityW(
+            name.as_ptr(),
+            OWNER_SECURITY_INFORMATION,
+            sd,
+            need,
+            &mut need,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut owner = ptr::null_mut();
+    let mut defaulted = 0;
+    // SAFETY: `sd` is the valid descriptor just read; `owner` then points into `security`, which
+    // lives until the end of this function.
+    let ok = unsafe { GetSecurityDescriptorOwner(sd, &mut owner, &mut defaulted) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if owner.is_null() {
+        return Ok(false);
+    }
+    // SAFETY: `owner` is a valid SID inside `security`.
+    let trusted = unsafe {
+        IsWellKnownSid(owner, WinBuiltinAdministratorsSid) != 0
+            || IsWellKnownSid(owner, WinLocalSystemSid) != 0
+    };
+    if trusted {
+        return Ok(true);
+    }
+
+    let mut token: HANDLE = ptr::null_mut();
+    // SAFETY: the pseudo handle of this process needs no closing; `token` receives a handle that
+    // `Handle` closes.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = Handle(token);
+    let mut need = 0u32;
+    // SAFETY: with a length of 0 nothing is written but `need`.
+    unsafe {
+        GetTokenInformation(token.0, TokenUser, ptr::null_mut(), 0, &mut need);
+    }
+    if (need as usize) < std::mem::size_of::<TOKEN_USER>() {
+        return Err(io::Error::last_os_error());
+    }
+    let mut user = room(need);
+    // SAFETY: `user` is writable for at least `need` bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            user.as_mut_ptr().cast(),
+            need,
+            &mut need,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: Windows filled `user` with a TOKEN_USER (checked size, 8-byte aligned), whose SID
+    // points into the same buffer; both SIDs are valid.
+    Ok(unsafe { EqualSid(owner, (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) } != 0)
+}
+
+/// Hide a holding folder and let only its owner, SYSTEM and administrators use it. An error means
+/// other users of this PC can (or could) change what is in it. Drives that keep no permissions
+/// (USB sticks) cannot be protected: there it is only hidden.
 pub fn hide_and_protect(dir: &Path) -> io::Result<()> {
     let name = wide(dir);
     // SAFETY: `name` is a NUL-terminated UTF-16 string that outlives the call.
@@ -234,9 +365,21 @@ pub fn hide_and_protect(dir: &Path) -> io::Result<()> {
             "the holding folder is a link",
         ));
     }
-    // SAFETY: as above; only the hidden attribute is added.
-    let hidden = unsafe { SetFileAttributesW(name.as_ptr(), attrs | FILE_ATTRIBUTE_HIDDEN) };
-    let hide_error = (hidden == 0).then(io::Error::last_os_error);
+    let private = keeps_permissions(dir);
+    if private && !made_by_us(dir)? {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another user of this PC made it",
+        ));
+    }
+    // SAFETY: as above; only the hidden attribute is added. Hiding is for tidiness: a failure
+    // changes nothing about who can use the folder.
+    unsafe {
+        SetFileAttributesW(name.as_ptr(), attrs | FILE_ATTRIBUTE_HIDDEN);
+    }
+    if !private {
+        return Ok(());
+    }
     // Owner rights, SYSTEM and administrators: full control, inherited by everything inside;
     // nothing inherited from the drive.
     let sddl: Vec<u16> = "D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
@@ -271,10 +414,7 @@ pub fn hide_and_protect(dir: &Path) -> io::Result<()> {
     unsafe {
         LocalFree(sd);
     }
-    match (set_error, hide_error) {
-        (Some(e), _) | (None, Some(e)) => Err(e),
-        (None, None) => Ok(()),
-    }
+    set_error.map_or(Ok(()), Err)
 }
 
 /// Start a program, or open a Windows settings page, the way double-clicking does: with its own
@@ -604,4 +744,26 @@ pub fn may_move(path: &Path) -> io::Result<()> {
     }
     drop(Handle(h));
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_our_own_folders_can_hold_removed_things() {
+        let mine = tempfile::tempdir().unwrap();
+        assert!(made_by_us(mine.path()).unwrap());
+        assert!(hide_and_protect(mine.path()).is_ok());
+        // Still ours, and usable, once it is private.
+        assert!(made_by_us(mine.path()).unwrap());
+        tempfile::NamedTempFile::new_in(mine.path()).unwrap();
+        assert!(hide_and_protect(mine.path()).is_ok(), "every time again");
+
+        // Windows' own folder belongs to its installer, not to us (only its owner is read).
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        assert!(!made_by_us(Path::new(&windows)).unwrap());
+        assert!(made_by_us(&mine.path().join("missing")).is_err());
+    }
 }

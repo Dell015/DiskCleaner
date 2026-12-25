@@ -80,6 +80,9 @@ pub struct MarkInfo {
     pub offered: bool,
     /// Size on disk.
     pub bytes: u64,
+    /// Only files at least this many days old are meant, not the whole folder (D157).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_age_days: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -499,6 +502,25 @@ impl Inspector {
         best.map(|(m, at)| (&self.marks[m as usize], at))
     }
 
+    /// The strictest age limit, in days, among the findings on the entry and on the folders above
+    /// it. A cache rule without a limit that matches inside an "older than N days" folder does not
+    /// lift that folder's limit (D157).
+    #[must_use]
+    pub fn min_age_days(&self, i: u32) -> Option<u32> {
+        let mut strictest = None;
+        let mut at = i as usize;
+        loop {
+            if let Some(m) = self.mark_here[at] {
+                strictest = strictest.max(self.marks[m as usize].min_age_days);
+            }
+            let p = self.parent[at];
+            if p < 0 || at == 0 {
+                return strictest;
+            }
+            at = p as usize;
+        }
+    }
+
     /// Marks set inside a folder (not above it), biggest first.
     #[must_use]
     pub fn marks_inside(&self, i: u32) -> Vec<(&MarkInfo, u32)> {
@@ -510,6 +532,23 @@ impl Inspector {
             .collect();
         out.sort_by_key(|m| std::cmp::Reverse(m.0.bytes));
         out
+    }
+
+    /// Full paths of what must stay when `i` is removed: the entries inside it whose own mark is
+    /// Don't touch or not offered. A folder in this list stands for everything in it. Goes through
+    /// the marks, not the entries, so it is quick on a scan of any size.
+    #[must_use]
+    pub fn kept_inside(&self, i: u32) -> Vec<String> {
+        let mut stay: Vec<u32> = self
+            .marks
+            .iter()
+            .filter(|m| m.risk == "dont_touch" || !m.offered)
+            .map(|m| m.node)
+            .filter(|&node| node != i && self.is_inside(node, i))
+            .collect();
+        stay.sort_unstable();
+        stay.dedup();
+        stay.into_iter().map(|node| self.path(node)).collect()
     }
 
     /// Is `i` inside folder `folder` (or the folder itself)?

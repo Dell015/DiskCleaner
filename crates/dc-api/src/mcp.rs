@@ -10,9 +10,10 @@
 //!
 //! Privacy (D149): the person picks how much the AI may see ([`Scope`]); with the default,
 //! "Summary only", no tool takes a path or a search, so the AI cannot look around in folders.
-//! The person's own folder (`C:\Users\<name>`) is shown as `%USERPROFILE%` in every answer, so
-//! their Windows user name never reaches the AI app (or its company); paths the AI sends back
-//! starting with `%USERPROFILE%` are turned into the real folder before they are looked up.
+//! The person's own folder (`C:\Users\<name>`) is shown as `%USERPROFILE%` in every answer, so the
+//! path does not tell their Windows user name (a file or folder whose own name contains it still
+//! does, and Settings says so); paths the AI sends back starting with `%USERPROFILE%` are turned
+//! into the real folder before they are looked up.
 
 use std::io::{BufRead, Write};
 use std::sync::Arc;
@@ -414,7 +415,9 @@ pub fn handle(msg: &Value, source: &mut dyn Source) -> Option<Value> {
             let Some(home) = source.home().filter(|h| usable_home(h).is_some()) else {
                 return Some(error(&id, -32603, NO_HOME));
             };
-            match source.scan() {
+            let scan = source.scan();
+            source.log("resources/read", &json!({ "uri": uri }), scan.is_ok());
+            match scan {
                 Ok(ins) => reply(
                     &id,
                     json!({ "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": hide_home(&report::markdown(&ins), &home) }] }),

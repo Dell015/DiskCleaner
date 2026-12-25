@@ -8,6 +8,37 @@ const { chromium } = require("playwright");
 const base = process.argv[2] || "http://127.0.0.1:4173/";
 const viewFile = process.argv[3];
 const out = path.join(__dirname, "out");
+
+const cutOrTiny = () => {
+  // Text a person can see only part of: cut off with "...", sliced by a box edge, or too small.
+  const res = [];
+  const name = (el) => el.tagName.toLowerCase() + (el.id ? "#" + el.id : "") + (typeof el.className === "string" && el.className.trim() ? "." + el.className.trim().split(/\s+/).join(".") : "");
+  for (const el of document.querySelectorAll("body *")) {
+    if (el.closest("svg, canvas, input, textarea, select, option")) continue;
+    const cs = getComputedStyle(el);
+    if (!el.getClientRects().length || cs.visibility === "hidden") continue;
+    const own = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+    if (!own) continue;
+    const txt = el.textContent.trim().replace(/\s+/g, " ").slice(0, 40);
+    if (cs.textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1) res.push(`ELLIPSIS ${name(el)} | ${txt}`);
+    if (parseFloat(cs.fontSize) < 12) res.push(`SMALL ${cs.fontSize} ${name(el)} | ${txt}`);
+    const r = el.getBoundingClientRect();
+    if (r.width < 1 || r.height < 1) continue;
+    for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
+      const acs = getComputedStyle(a);
+      const x = acs.overflowX !== "visible", y = acs.overflowY === "hidden" || acs.overflowY === "clip";
+      if (!x && !y) continue;
+      const q = a.getBoundingClientRect();
+      const meetsX = r.right > q.left && r.left < q.right, meetsY = r.bottom > q.top && r.top < q.bottom;
+      if (!meetsX || !meetsY) break; // wholly outside: not shown at all (an inactive tab, a scrolled-away row)
+      if (x && (r.left < q.left - 1 || r.right > q.right + 1)) { res.push(`CUT-X ${name(el)} in ${name(a)} | ${txt}`); break; }
+      if (y && (r.top < q.top - 1 || r.bottom > q.bottom + 1)) { res.push(`CUT-Y ${name(el)} in ${name(a)} | ${txt}`); break; }
+      // A list that scrolls: a row half past its edge is the rest of the list, not cut text.
+      if (acs.overflowY === "auto" || acs.overflowY === "scroll") break;
+    }
+  }
+  return res;
+};
 fs.mkdirSync(out, { recursive: true });
 let failures = 0;
 const check = (ok, what) => {
@@ -420,11 +451,27 @@ const check = (ok, what) => {
     await page.waitForFunction(() => document.querySelectorAll("#home .hm-row").length > 3, null, { timeout: 60000 });
     check(await page.evaluate(() => window.__dc.settings.view === "home" && document.documentElement.classList.contains("look-calm")), "a first start opens on Home in the calm look");
     check((await page.locator("#home .hm-task").count()) === 4 && !(await page.locator("#side").isVisible()), "Home shows four tasks and no side panel");
-    check((await page.locator("#home .hm-bar > span").count()) === 4, "Home shows how full the drive is");
+    check((await page.locator("#home .hm-bar > span").count()) === 6, "Home shows how full the drive is: the four parts, Not looked at and Free");
+    const headline = await page.textContent("#home .hm-head h1");
+    check(/ free of /.test(headline) && (await page.textContent("#home .hm-sub")).includes("Rhizome looked at"), `Home's headline is the free space, as Windows counts it (F02): "${headline}"`);
+    const legendText = await page.textContent("#home .hm-legend");
+    check(legendText.includes("Free") && legendText.includes("Not looked at"), "Home's bar names Free and Not looked at");
     check(!(await page.isVisible("#demo")) && !(await page.isVisible("#open")) && await page.isVisible("#moreMenu"), "rarely used buttons wait in the More menu (D146)");
     await page.click("#moreMenu summary");
     check(await page.isVisible("#demo") && await page.isVisible("#open") && await page.isVisible("#panelToggle"), "More opens: Clean-up list, Open a saved scan, Try the demo");
     await page.click("#moreMenu summary");
+    // D159: the safe number counts only "Can go"; "Look first" has its own line and number.
+    const safeCard = await page.textContent("#home .hm-free");
+    const lookLine = (await page.locator("#home .hm-look button", { hasText: "look first" }).textContent().catch(() => "")) ?? "";
+    const verdictSums = await page.evaluate(async () => {
+      const t = window.__dc.state.tree;
+      const sums = { safe: 0, probably_safe: 0 };
+      for (const m of t.marks) if (m.offered && t.marks[t.mark[m.node]] === m) sums[m.risk] += t.agg[m.node];
+      return sums;
+    });
+    const asBytes = (text) => { const m = /([\d.]+)\s*(KB|MB|GB|TB)/.exec(text); return m ? parseFloat(m[1]) * 1024 ** ["B", "KB", "MB", "GB", "TB"].indexOf(m[2]) : 0; };
+    const near = (a, b) => Math.abs(a - b) <= b * 0.02;
+    check(near(asBytes(safeCard), verdictSums.safe) && near(asBytes(lookLine), verdictSums.probably_safe), "\"Can be freed safely\" counts only what can go, and Look first has its own number (D159)");
     await shot("60-home");
     await page.click("#home .hm-row >> nth=0");
     await page.waitForTimeout(300);
@@ -434,6 +481,12 @@ const check = (ok, what) => {
     await page.click("#home .hm-task.primary");
     await page.waitForTimeout(300);
     check((await page.locator("#free .fr-steps li").count()) === 3 && (await page.locator("#free .fr-row").count()) > 0, "Free up space starts with caches and leftovers");
+    const freeHeads = await page.$$eval("#free .hm-main h2", (els) => els.map((x) => x.textContent));
+    check(freeHeads.length === 2 && freeHeads[0].startsWith("Can go:") && freeHeads[1].startsWith("Look first:"), "...in two lists with their own sums: Can go, then Look first");
+    check((await page.textContent("#free .fr-sum")).includes("A cache is") && !(await page.isVisible("#free .fr-row .path >> nth=0")), "it says what a cache is, and paths wait behind Where is it? (F10)");
+    await page.click("#free .fr-row summary >> nth=0");
+    check(await page.isVisible("#free .fr-row .path >> nth=0"), "Where is it? shows the path");
+    check((await page.textContent("#free")).includes("goes to Removed items") && (await page.textContent("#free .fr-row >> nth=0")).includes("usually in use"), "it names Removed items, and says what is usually in use (F14)");
     await page.click("#free button:has-text('Tick all safe')");
     await page.waitForTimeout(200);
     check((await page.locator("#free .fr-row input.pick:checked").count()) > 0 && await page.locator("#free button.primary:has-text('Review and remove')").isEnabled(), "Tick all safe ticks them and offers the review");
@@ -639,7 +692,7 @@ const check = (ok, what) => {
     await page.waitForTimeout(200);
     await shot("40-review");
     const groups = await page.$$eval("#reviewList .rv-group h3", (els) => els.map((e) => e.textContent));
-    check(groups.some((g) => g.startsWith("Probably safe")) && groups.some((g) => g.startsWith("Your own files")), "the review groups items");
+    check(groups.some((g) => g.startsWith("Look first")) && groups.some((g) => g.startsWith("Your own files")), "the review groups items");
     check(await page.isDisabled("#reviewGo"), "Remove waits for the ticks");
     await page.locator("#reviewList .rv-probably_safe input[type=checkbox]").check();
     check(await page.isDisabled("#reviewGo"), "...and for the own-files confirmation");
@@ -681,18 +734,274 @@ const check = (ok, what) => {
     await page.click("#removedTab");
     await page.waitForTimeout(300);
     check((await page.locator("#tab-removed .rm-summary").innerText()).includes("can still be put back"), "the Removed tab says first what can still be put back");
-    await page.click("#tab-removed .rm-cleanup button:has-text('Delete for good')");
+    // Delete for good (F01, D153): only holding the button until its bar is full deletes. A click,
+    // a double-click, a hold let go early, or a hold cut short by leaving the tab deletes nothing.
+    const delBtn = "#tab-removed .rm-cleanup button.rm-delete";
+    // Held = its card is still under "Can still be put back"; deleted = it moved to the history.
+    const stillHeld = async () => (await page.locator(delBtn).count()) === 1;
+    const deletedForGood = async () => (await page.locator(delBtn).count()) === 0 && ((await page.locator("#tab-removed .rm-history").textContent().catch(() => "")) ?? "").includes("deleted for good");
+    check((await page.textContent(delBtn)).includes("Hold to delete for good"), "Delete for good says to hold it");
+    check((await page.textContent("#tab-removed .rm-cleanup .rm-goes")).includes("Temp"), "...and what it would delete is named before the button (F04)");
+    await page.dblclick(delBtn);
+    await page.waitForTimeout(500);
+    check(await stillHeld(), "a double-click on Delete for good deletes nothing (F01)");
+    await page.click(delBtn);
+    await page.waitForTimeout(300);
+    check(await stillHeld(), "a click on Delete for good deletes nothing");
+    const holdAt = async (sel) => { const b = await page.locator(sel).boundingBox(); await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2); };
+    await holdAt(delBtn);
+    await page.mouse.down();
+    await page.waitForTimeout(500);
+    await page.mouse.up();
     await page.waitForTimeout(200);
-    await page.click(".tabs button[data-tab=findings]");
+    check(await stillHeld() && (await page.textContent(delBtn)).includes("Keep holding"), "letting go early deletes nothing and says to keep holding");
+    await page.mouse.down();
+    await page.waitForTimeout(400);
+    await page.evaluate(() => document.querySelector(".tabs button[data-tab=findings]").click());
+    await page.waitForTimeout(1500);
+    await page.mouse.up();
     await page.click("#removedTab");
     await page.waitForTimeout(300);
-    check((await page.locator("#tab-removed button:has-text('Click again')").count()) === 0, "a half-confirmed Empty now is forgotten when you leave the tab");
-    await page.click("#tab-removed .rm-cleanup button:has-text('Delete for good')");
-    await page.waitForTimeout(200);
-    await page.click("#tab-removed button:has-text('Click again')");
-    await page.waitForTimeout(300);
-    check((await page.textContent("#tab-removed")).includes("deleted for good"), "Empty now asks twice, then deletes for good");
+    check(await stillHeld(), "a hold cut short by leaving the tab deletes nothing");
+    await holdAt(delBtn);
+    await page.mouse.down();
+    await page.waitForTimeout(1800);
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    check(await deletedForGood(), "holding Delete for good until the bar is full deletes for good");
     await shot("42-removed-tab");
+
+    // The same for the keyboard, a screen reader's press, and the question asked at start-up when
+    // old removals are due (F01, D153).
+    {
+      const q = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      q.on("pageerror", (e) => errors.push(String(e.stack || e)));
+      const open = async () => {
+        await q.goto(base + "?demo=40000&view=files&cleaning");
+        await q.waitForFunction(() => document.querySelectorAll("#explorer .x-row input.pick").length > 3, null, { timeout: 60000 });
+      };
+      const removeOne = async (p) => {
+        await q.evaluate((p) => { const t = window.__dc.state.tree; for (let i = 1; i < t.n; i++) if (t.path(i) === p) { window.__dc.goFolder(t.parent[i]); return; } }, p);
+        await q.waitForTimeout(300);
+        await q.locator(`#explorer .x-row:has(.nm:text-is('${p.split("\\").pop()}')) input.pick`).check();
+        await q.click("#pickReview");
+        for (const c of await q.locator("#reviewList .rv-probably_safe input[type=checkbox]").all()) await c.check();
+        await q.click("#reviewGo");
+        await q.waitForFunction(() => !document.getElementById("reviewResult").hidden, null, { timeout: 5000 });
+        await q.click("#reviewCancel");
+      };
+      const two = ["C:\\Users\\demo\\AppData\\Local\\Temp", "C:\\Users\\demo\\AppData\\Local\\npm-cache"];
+      // Removed 40 days ago (the page's clock says so), then "now": the start-up question comes.
+      await q.clock.setFixedTime(new Date(Date.now() - 40 * 86_400_000));
+      await open();
+      for (const p of two) await removeOne(p);
+      await q.clock.setFixedTime(new Date());
+      await q.evaluate(() => window.__dc.askExpired());
+      await q.waitForSelector("#expire[open]");
+      check((await q.textContent("#expireGo")).includes("Hold to delete for good"), "the start-up question's Delete for good says to hold it");
+      await q.dblclick("#expireGo");
+      await q.waitForTimeout(500);
+      check(await q.isVisible("#expire"), "a double-click on the start-up question's Delete for good deletes nothing (F01)");
+      const asked = await q.textContent("#expireText");
+      check(asked.includes("npm-cache") && asked.includes("clock says today is"), "the start-up question names what would go, and today's date (F04, D159)");
+      await q.click("#expireLater");
+      await q.click("#moreMenu summary");
+      await q.click("#panelToggle");
+      await q.click("#removedTab");
+      await q.waitForTimeout(300);
+      check((await q.locator("#tab-removed .rm-cleanup").count()) === 2 && (await q.locator("#tab-removed .rm-history").count()) === 0, "...and Not now keeps both removals");
+      await q.evaluate(() => window.__dc.askExpired());
+      await q.waitForSelector("#expire[open]");
+      const eb = await q.locator("#expireGo").boundingBox();
+      await q.mouse.move(eb.x + eb.width / 2, eb.y + eb.height / 2);
+      await q.mouse.down();
+      await q.waitForTimeout(1800);
+      await q.mouse.up();
+      await q.waitForTimeout(400);
+      check(!(await q.isVisible("#expire")) && (await q.locator("#tab-removed .rm-cleanup").count()) === 0 && (await q.textContent("#tab-removed .rm-history")).includes("deleted for good"), "holding the start-up question's Delete for good deletes the old removals");
+
+      // One small old removal: quietly deleted when Rhizome was open lately, asked about when the
+      // clock may be wrong; and what is in use stays, and is said (D159).
+      for (const [lastOpenDays, asks, what] of [[1, false, "was open yesterday"], [30, true, "was not open for a month"], [-2, true, "sees the clock go backwards"]]) {
+        await q.clock.setFixedTime(new Date(Date.now() - 40 * 86_400_000));
+        await open();
+        await removeOne(two[1]);
+        await q.clock.setFixedTime(new Date());
+        await q.evaluate((d) => localStorage.setItem("dc-last-open", String(Math.floor(Date.now() / 1000) - d * 86_400)), lastOpenDays);
+        await q.evaluate(() => window.__dc.askExpired());
+        await q.waitForTimeout(300);
+        check((await q.isVisible("#expire")) === asks, `one old removal is ${asks ? "asked about" : "deleted quietly"} when Rhizome ${what}`);
+        if (asks) await q.click("#expireLater");
+      }
+      // A shorter time in Settings leaves what was promised longer alone.
+      await q.clock.setFixedTime(new Date(Date.now() - 10 * 86_400_000));
+      await open();
+      await removeOne(two[0]);
+      await removeOne(two[1]);
+      await q.clock.setFixedTime(new Date());
+      await q.click("#settingsBtn");
+      check((await q.textContent("#removingBox")).includes("only for what you remove from now on"), "Settings says a shorter time is for new removals only (D159)");
+      await q.click("#retention button[data-days='7']");
+      await q.waitForTimeout(200);
+      check(await q.evaluate(() => window.__dc.settings.retention) === 7 && await q.isHidden("#retentionNote"), "...so it needs no warning");
+      await q.click("#settings header button");
+      await q.evaluate(() => window.__dc.askExpired());
+      await q.waitForTimeout(300);
+      check(!(await q.isVisible("#expire")), "...and a removal kept 30 days is not due after 10");
+      await q.click("#moreMenu summary");
+      await q.click("#panelToggle");
+      await q.click("#removedTab");
+      await q.waitForTimeout(300);
+      check((await q.textContent("#tab-removed .rm-cleanup")).includes("Kept 30 days") && (await q.textContent("#tab-removed .rm-cleanup")).includes("in 20 days"), "...and the Removed tab still shows its own date");
+      await q.evaluate((p) => window.__dc.pretendInUse([p]), two[0]);
+      await q.focus("#tab-removed .rm-summary button.rm-delete");
+      await q.keyboard.down("Enter");
+      await q.waitForTimeout(1800);
+      await q.keyboard.up("Enter");
+      await q.waitForTimeout(400);
+      check((await q.textContent("#error")).includes("could not be deleted") && (await q.locator("#tab-removed .rm-cleanup").count()) === 1, "what a program is using is not deleted: it stays in the Removed tab, and that is said (D159)");
+      await q.evaluate(() => localStorage.removeItem("dc-settings"));
+
+      // Today's removals: Enter and Space, and a screen reader that presses the button.
+      await q.clock.setFixedTime(new Date());
+      await open();
+      for (const p of two) await removeOne(p);
+      await q.click("#moreMenu summary");
+      await q.click("#panelToggle");
+      await q.click("#removedTab");
+      await q.waitForTimeout(300);
+      const btns = "#tab-removed .rm-cleanup button.rm-delete";
+      const held = () => q.locator(btns).count();
+      check((await q.textContent("#tab-removed .rm-summary")).includes("Hold to delete for good (all"), "Delete all for good is a hold button too");
+      const press = () => q.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 0 })), btns);
+      await press();
+      await q.waitForTimeout(100);
+      await press();
+      await q.waitForTimeout(300);
+      check((await held()) === 2 && (await q.textContent(btns)).includes("Press again"), "a screen reader's quick double press deletes nothing and asks to press again");
+      await q.waitForTimeout(600);
+      await press();
+      await q.waitForTimeout(400);
+      check((await held()) === 1, "a screen reader's second press, after a moment, deletes for good");
+      await q.focus(btns);
+      await q.keyboard.press("Enter");
+      await q.keyboard.press("Enter");
+      await q.keyboard.press(" ");
+      await q.waitForTimeout(400);
+      check((await held()) === 1, "quick presses of Enter or Space delete nothing");
+      await q.focus(btns);
+      await q.keyboard.down("Enter");
+      await q.waitForTimeout(1800);
+      await q.keyboard.up("Enter");
+      await q.waitForTimeout(400);
+      check((await held()) === 0 && (await q.textContent("#tab-removed .rm-history")).includes("deleted for good"), "holding Enter until the bar is full deletes for good");
+      await q.close();
+    }
+
+    // When the space comes back (F03, D156): kept items still take space and say until when;
+    // "Delete them for good now" frees it today, with a hold; Home shows both.
+    {
+      const r = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      r.on("pageerror", (e) => errors.push(String(e.stack || e)));
+      await r.goto(base + "?demo=40000&cleaning");
+      await r.waitForFunction(() => document.querySelectorAll("#home .hm-row").length > 3, null, { timeout: 60000 });
+      const freeGB = async () => parseFloat(await r.textContent("#home .hm-head h1"));
+      const pick = async (p) => {
+        await r.evaluate(() => window.__dc.setViewMode("files"));
+        await r.evaluate((p) => { const t = window.__dc.state.tree; for (let i = 1; i < t.n; i++) if (t.path(i) === p) { window.__dc.goFolder(t.parent[i]); return; } }, p);
+        await r.waitForTimeout(300);
+        await r.locator(`#explorer .x-row:has(.nm:text-is('${p.split("\\").pop()}')) input.pick`).check();
+        await r.click("#pickReview");
+        await r.waitForTimeout(200);
+      };
+      const home = async () => { await r.evaluate(() => window.__dc.setViewMode("home")); await r.waitForTimeout(400); };
+      const before = await freeGB();
+      await pick("C:\\Users\\demo\\AppData\\Local\\npm-cache");
+      check(await r.isVisible("#whenBox") && await r.isChecked("#whenBox input[value=keep]") && (await r.textContent("#whenKeep")).includes("gets the space back on"), "the review says when the space comes back, and keeping is the default");
+      await shot("43-review-when");
+      // While it runs nothing looks like a cancel, and Escape does not close the window (D159).
+      await r.evaluate(() => window.__dc.pretendSlow(1200));
+      await r.click("#reviewGo");
+      check(await r.isHidden("#reviewCancel") && await r.isHidden("#reviewClose"), "no Cancel or Close while removing runs");
+      await r.keyboard.press("Escape");
+      await r.keyboard.press("Escape");
+      await r.waitForTimeout(100);
+      check(await r.isVisible("#review"), "...and Escape does not close the window");
+      await r.waitForFunction(() => !document.getElementById("reviewResult").hidden, null, { timeout: 5000 });
+      await r.evaluate(() => window.__dc.pretendSlow(0));
+      check(await r.isVisible("#reviewClose") && (await r.textContent("#reviewCancel")) === "Done", "...and both are back when it is done");
+      check((await r.textContent("#reviewResult")).includes("kept until"), "the result says until when removed items are kept");
+      check(await r.isVisible("#reviewResult button:has-text('See what was removed')"), "the result leads to what was removed (F13)");
+      await r.click("#reviewResult button:has-text('See what was removed')");
+      await r.waitForTimeout(300);
+      check(await r.isVisible("#tab-removed .rm-cleanup"), "...and See what was removed opens the Removed tab");
+      await home();
+      check((await freeGB()) === before && (await r.textContent("#home .hm-legend")).includes("Removed, waiting"), "removing frees nothing yet: Home shows it as Removed, waiting, and the free space is the same");
+      await pick("C:\\Users\\demo\\AppData\\Local\\Temp");
+      await r.check("#whenBox input[value=now]");
+      check((await r.textContent("#reviewGo")).includes("Hold to delete for good"), "Delete them for good now needs a hold");
+      await r.dblclick("#reviewGo");
+      await r.waitForTimeout(500);
+      check(await r.isHidden("#reviewResult"), "a double-click on it deletes nothing (F01)");
+      const g = await r.locator("#reviewGo").boundingBox();
+      await r.mouse.move(g.x + g.width / 2, g.y + g.height / 2);
+      await r.mouse.down();
+      await r.waitForTimeout(1800);
+      await r.mouse.up();
+      await r.waitForFunction(() => !document.getElementById("reviewResult").hidden, null, { timeout: 5000 });
+      check((await r.textContent("#reviewResult")).includes("Deleted for good"), "holding it deletes for good at once");
+      await r.click("#reviewCancel");
+      await home();
+      check((await freeGB()) > before, "...and Home's free space grows by what was deleted");
+      await r.close();
+    }
+
+
+    // Every word can be read in full (D151): on every main screen, in the smallest window the app
+    // allows (900 wide) and the usual ones, nothing is cut off with "...", sliced by a box edge or
+    // smaller than 12px. Long names included.
+    {
+      const longFile = path.join(out, "scan-long-names.json");
+      const names = ["This PC", "C:\\", "Users", "Long names",
+        "Family trip to Cagayan Valley and Palaui Island, December 2025, all the phone videos unedited.mp4",
+        "a_very_long_file_name_without_any_spaces_at_all_that_must_still_be_readable_in_full_0001.bin",
+        "Thesis - Final - Revised after defense - with adviser comments - version 7 (really final).docx", "short.txt"];
+      fs.writeFileSync(longFile, JSON.stringify({ schema: "dc-view", schema_version: 1, roots: ["C:\\"], categories: [],
+        nodes: { name: names, parent: [-1, 0, 1, 2, 3, 3, 3, 3], kind: [1, 1, 1, 1, 0, 0, 0, 0], size: [0, 0, 0, 0, 5e9, 3e9, 2e6, 10], mtime: Array(8).fill(0), flags: Array(8).fill(0), cat: Array(8).fill(-1) },
+        owners: [], assignments: [], marks: [] }));
+      for (const [w, hgt] of [[900, 600], [1100, 760], [1440, 900]]) {
+        const p = await browser.newPage({ viewport: { width: w, height: hgt } });
+        p.on("pageerror", (e) => errors.push(String(e)));
+        const screen = async (label, q, after) => {
+          await p.goto(base + q);
+          await p.waitForTimeout(1800);
+          if (after) await after();
+          const bad = await p.evaluate(cutOrTiny);
+          check(bad.length === 0, `${label} at ${w}px: every word can be read in full${bad.length ? ": " + bad.slice(0, 4).join(" ; ") : ""}`);
+        };
+        const side = async () => { await p.click("#moreMenu summary"); await p.click("#panelToggle"); await p.waitForTimeout(300); };
+        await screen("first start", "?view=home");
+        await screen("Home", "?demo=40000");
+        await screen("Library", "?demo=40000&view=apps");
+        await screen("an app's page", "?demo=40000&view=apps", async () => { await p.click(".ap-card >> nth=0"); await p.waitForTimeout(600); });
+        await screen("a Your files page", "?demo=40000&view=apps", async () => { await p.click("text=Documents"); await p.waitForTimeout(600); });
+        await screen("Files", "?demo=40000&view=files");
+        await screen("Files with details", "?demo=40000&view=files", async () => { await p.click("#explorer .x-row >> nth=2"); await p.waitForTimeout(600); });
+        await screen("Files with the clean-up list", "?demo=40000&view=files", side);
+        await screen("All the numbers", "?demo=40000&view=overview");
+        await screen("Free up space", "?demo=40000", async () => { await p.click("#home >> text=Free up space"); await p.waitForTimeout(600); });
+        await screen("Settings", "?demo=40000", async () => { await p.click("text=Settings"); await p.waitForTimeout(500); });
+        await screen("search", "?demo=40000", async () => { await p.fill("#q", "cache"); await p.waitForTimeout(600); });
+        await screen("very long names", "?view=files", async () => {
+          await p.setInputFiles("#file", longFile);
+          await p.waitForFunction(() => window.__dc.state.tree && window.__dc.state.tree.n === 8, null, { timeout: 15000 });
+          const f = await p.evaluate(() => { const t = window.__dc.state.tree; for (let i = 0; i < t.n; i++) if (t.names[i] === "Long names") return i; return -1; });
+          await p.evaluate((i) => window.__dc.goFolder(i), f);
+          await p.waitForTimeout(500);
+        });
+        await p.close();
+      }
+    }
 
     if (viewFile) {
       await page.goto(base + "?view=map");

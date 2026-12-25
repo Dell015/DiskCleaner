@@ -5,7 +5,7 @@
 
 use std::sync::OnceLock;
 
-use dc_protected::{not_your_own, FakeResolver, ProtectedList};
+use dc_protected::{game_saves, game_saves_name, not_your_own, FakeResolver, ProtectedList};
 use serde::Serialize;
 
 use crate::inspect::Inspector;
@@ -20,6 +20,9 @@ pub enum Eligibility {
         title: String,
         /// Reason id.
         reason: String,
+        /// Only files at least this many days old may go; newer ones stay (D157).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min_age_days: Option<u32>,
     },
     /// A finding marked Probably safe (needs its own tick).
     ProbablySafe {
@@ -27,6 +30,9 @@ pub enum Eligibility {
         title: String,
         /// Reason id.
         reason: String,
+        /// Only files at least this many days old may go; newer ones stay (D157).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        min_age_days: Option<u32>,
     },
     /// The person's own files (needs the stronger confirmation).
     YourCall,
@@ -103,6 +109,23 @@ pub(crate) fn holds_protected(ins: &Inspector, i: u32) -> Option<String> {
     None
 }
 
+/// Is a game's saved progress inside `i` (told by the names of folders)? It would go along.
+fn holds_game_saves(ins: &Inspector, i: u32) -> Option<String> {
+    let mut stack = vec![i];
+    while let Some(at) = stack.pop() {
+        for child in ins.children(at) {
+            if let Some(why) = game_saves_name(ins.name(child)) {
+                return Some(format!(
+                    "something inside it must stay ({}): {why}; remove smaller parts instead",
+                    ins.path(child)
+                ));
+            }
+            stack.push(child);
+        }
+    }
+    None
+}
+
 /// Is `i`, or anything inside it, a file with more than one name?
 pub(crate) fn holds_hard_link(ins: &Inspector, i: u32) -> bool {
     let mut stack = vec![i];
@@ -140,6 +163,10 @@ pub fn eligibility(ins: &Inspector, path: &str) -> Eligibility {
     if let Some(why) = holds_protected(ins, i) {
         return never(&why);
     }
+    // Saved games never go, not even where a rule finds them (a Temp folder, a cache) (D163).
+    if let Some(why) = game_saves(&ins.path(i)) {
+        return never(why);
+    }
     // What the checks say comes first: refusals and "never" verdicts win over everything.
     if let Some((m, _)) = ins.mark(i) {
         if m.source == "refused" {
@@ -149,16 +176,24 @@ pub fn eligibility(ins: &Inspector, path: &str) -> Eligibility {
             return never("it holds browser logins or keys; losing it can lose them for good");
         }
         if m.offered {
+            // Around old files they stay (they are marked); a whole folder would take them along.
+            if ins.min_age_days(i).is_none() {
+                if let Some(why) = holds_game_saves(ins, i) {
+                    return never(&why);
+                }
+            }
             return match m.risk.as_str() {
                 "safe" => Eligibility::Safe {
                     title: m.title.clone(),
                     reason: m.reason.clone(),
+                    min_age_days: ins.min_age_days(i),
                 },
                 "probably_safe" => Eligibility::ProbablySafe {
                     title: m.title.clone(),
                     reason: m.reason.clone(),
+                    min_age_days: ins.min_age_days(i),
                 },
-                _ => never("its verdict is Don't touch"),
+                _ => never("Rhizome says to leave it"),
             };
         }
     }
@@ -178,16 +213,19 @@ pub fn eligibility(ins: &Inspector, path: &str) -> Eligibility {
     // (not relative to the scanned folder: scanning C:\Program Files itself changes nothing).
     match not_your_own(&ins.path(i)) {
         Some(why) => never(why),
-        None => Eligibility::YourCall,
+        None => match holds_game_saves(ins, i) {
+            Some(why) => never(&why),
+            None => Eligibility::YourCall,
+        },
     }
 }
 
 /// The group of a folder an uninstalled app left behind (D133): `path` must have belonged to the
 /// app `app` in the latest scan, and the app must not be installed now (`still_installed` comes
 /// from Windows' list read just before). Everything that makes a path Never elsewhere still
-/// does (protected, links, hard links, refusals, Don't touch rules, Windows). It is then Probably
-/// safe (it needs the person's tick), or Your call when it is in the person's own places (saves,
-/// files they made). Read-only.
+/// does (protected, links, hard links, refusals, Don't touch rules, Windows), and so do saved
+/// games in it. It is then Probably safe (it needs the person's tick), or Your call when it is in
+/// the person's own places (files they made). Read-only.
 #[must_use]
 pub fn left_behind_eligibility(
     ins: &Inspector,
@@ -223,7 +261,7 @@ pub fn left_behind_eligibility(
             return never("it holds browser logins or keys; losing it can lose them for good");
         }
         if m.risk == "dont_touch" {
-            return never(&format!("its verdict is Don't touch: {}", m.title));
+            return never(&format!("Rhizome says to leave it: {}", m.title));
         }
     }
     match ins.owner(i) {
@@ -238,13 +276,20 @@ pub fn left_behind_eligibility(
     if still_installed {
         return never(&format!("\"{app}\" is still installed"));
     }
+    if let Some(why) = game_saves(&ins.path(i)) {
+        return never(why);
+    }
+    if let Some(why) = holds_game_saves(ins, i) {
+        return never(&why);
+    }
     match not_your_own(&ins.path(i)) {
         // Not one of the person's own places (AppData, ProgramData, Program Files): the app's.
         Some(_) => Eligibility::ProbablySafe {
             title: format!("Left behind by {app}"),
             reason: "leftover_uninstalled".to_owned(),
+            min_age_days: None,
         },
-        // In the person's own places: maybe saves or files they made.
+        // In the person's own places: maybe files they made.
         None => Eligibility::YourCall,
     }
 }
@@ -314,7 +359,8 @@ mod tests {
         assert_eq!(group(r"C:\Users\me\AppData\Local\Temp"), "safe");
         assert_eq!(group(r"C:\Users\me\Downloads\a.zip"), "your_call");
         assert_eq!(group(r"C:\Users\me\Downloads"), "your_call");
-        assert_eq!(group(r"C:\Users\me\Saved Games"), "your_call");
+        // F07: saves are never "your own files" to remove.
+        assert!(group(r"C:\Users\me\Saved Games").contains("progress"));
         assert_eq!(group(r"C:\Tools"), "your_call");
         assert!(group(r"C:\Windows").starts_with("never: Rhizome protects it"));
         assert!(group(r"C:\Program Files\Game").contains("uninstaller"));
@@ -399,6 +445,106 @@ mod tests {
         )));
         assert!(matches!(
             left_behind_eligibility(&ins, r"C:\Users\me\AppData\Local\logs", "OldVM", false),
+            Eligibility::ProbablySafe { .. }
+        ));
+    }
+
+    /// A scan of `C:\` made from full paths (a name with a dot is a file), with no owners.
+    fn scan_of(paths: &[&str]) -> serde_json::Value {
+        let (mut names, mut parents, mut kinds) =
+            (vec!["This PC", "C:\\"], vec![-1, 0], vec![1, 1]);
+        let mut seen: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        for path in paths {
+            let (mut parent, mut so_far) = (1, String::new());
+            for part in path.trim_start_matches(r"C:\").split('\\') {
+                so_far = format!(r"{so_far}\{part}");
+                parent = *seen.entry(so_far.clone()).or_insert_with(|| {
+                    names.push(part);
+                    parents.push(parent);
+                    kinds.push(i32::from(!part.contains('.')));
+                    names.len() as i64 - 1
+                });
+            }
+        }
+        let zeros = vec![0; names.len()];
+        json!({
+            "schema": "dc-view", "schema_version": 1, "roots": ["C:\\"],
+            "nodes": { "name": names, "parent": parents, "kind": kinds,
+                       "size": zeros, "mtime": zeros, "flags": zeros },
+            "owners": [], "assignments": [], "marks": []
+        })
+    }
+
+    #[test]
+    fn synced_folders_mail_passwords_virtual_computers_and_saves_cannot_be_picked() {
+        // F06 and F07 of the persona QA (2026-12-20), and why, in words a person understands.
+        let mut v = scan_of(&[
+            r"C:\Users\me\Dropbox (Personal)\Photos\a.jpg",
+            r"C:\Users\me\iCloudDrive\a.jpg",
+            r"C:\Users\me\My Drive\a.jpg",
+            r"C:\Users\me\Box\a.jpg",
+            r"C:\Users\me\Downloads\old mail\archive.pst",
+            r"C:\Users\me\Downloads\keys\all.kdbx",
+            r"C:\Users\me\Downloads\vm\win.vdi",
+            r"C:\Users\me\Downloads\game\saves\1.dat",
+            r"C:\Users\me\Downloads\box\a.jpg",
+            r"C:\Program Files\Game\SaveGames\1.dat",
+            r"C:\Program Files\Plain\a.dat",
+        ]);
+        let ins = Inspector::from_json(&v.to_string()).unwrap();
+        let why = |path: &str| match eligibility(&ins, path) {
+            Eligibility::Never { why } => why,
+            other => panic!("{path} could be picked: {other:?}"),
+        };
+        let me = r"C:\Users\me";
+        for (path, words) in [
+            (r"Dropbox (Personal)", "deletes it on all your devices"),
+            (r"Dropbox (Personal)\Photos\a.jpg", "Dropbox"),
+            (r"iCloudDrive\a.jpg", "iCloud"),
+            (r"My Drive\a.jpg", "Google Drive"),
+            (r"Box\a.jpg", "Box"),
+            (r"Downloads\old mail\archive.pst", "removes your email"),
+            (r"Downloads\keys\all.kdbx", "removes your saved passwords"),
+            (r"Downloads\vm\win.vdi", "removes that whole computer"),
+            (r"Downloads\game\saves\1.dat", "your progress"),
+            (r"Downloads\game\saves", "your progress"),
+            // A folder that holds one of them goes with it, so it cannot be picked whole either.
+            (r"Downloads\old mail", "removes your email"),
+            (r"Downloads\keys", "removes your saved passwords"),
+            (r"Downloads\vm", "removes that whole computer"),
+            (r"Downloads\game", "your progress"),
+        ] {
+            let text = why(&format!(r"{me}\{path}"));
+            assert!(text.contains(words), "{path}: {text}");
+        }
+        // A folder that is only called "box" is still the person's own.
+        assert_eq!(
+            eligibility(&ins, &format!(r"{me}\Downloads\box")),
+            Eligibility::YourCall
+        );
+
+        // What an uninstalled game left behind: never with its saves in it.
+        let at = |path: &str| ins.find(path).unwrap();
+        v["owners"] = json!([{ "name": "Game", "kind": "app" }]);
+        v["assignments"] = json!([
+            [at(r"C:\Program Files\Game"), 0, 2],
+            [at(r"C:\Program Files\Plain"), 0, 2],
+            [at(r"C:\Users\me\Downloads\game"), 0, 2]
+        ]);
+        let gone = Inspector::from_json(&v.to_string()).unwrap();
+        for path in [
+            r"C:\Program Files\Game",
+            r"C:\Program Files\Game\SaveGames",
+            r"C:\Users\me\Downloads\game",
+            r"C:\Users\me\Downloads\game\saves",
+        ] {
+            assert!(
+                matches!(left_behind_eligibility(&gone, path, "Game", false), Eligibility::Never { why } if why.contains("your progress")),
+                "{path}"
+            );
+        }
+        assert!(matches!(
+            left_behind_eligibility(&gone, r"C:\Program Files\Plain", "Game", false),
             Eligibility::ProbablySafe { .. }
         ));
     }

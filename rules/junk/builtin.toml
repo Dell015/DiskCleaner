@@ -710,16 +710,6 @@ examples_match = ['C:\Users\bob\AppData\Roaming\Microsoft\Teams\tmp\a']
 examples_no_match = ['C:\Users\bob\AppData\Roaming\Microsoft\Teams\Local Storage\a']
 
 [[rule]]
-id = "roblox-logs"
-risk = "Safe"
-reason = "old_logs"
-summary = "Roblox logs, older than 7 days"
-path = '*:\Users\*\AppData\Local\Roblox\logs'
-min_age_days = 7
-examples_match = ['C:\Users\bob\AppData\Local\Roblox\logs\a.log']
-examples_no_match = ['C:\Users\bob\AppData\Local\Roblox\GlobalBasicSettings_13.xml']
-
-[[rule]]
 id = "minecraft-logs"
 risk = "Safe"
 reason = "old_logs"

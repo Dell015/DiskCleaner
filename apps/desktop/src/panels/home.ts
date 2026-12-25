@@ -1,15 +1,17 @@
-// Home (D140): the calm first screen. How full the scanned drive is, four big buttons for what
+// Home (D140): the calm first screen. How full the drive is (free space as Windows counts it,
+// D155), four big buttons for what
 // people come to do, the biggest things in plain words (what it is, where, when last used, size),
 // and how much can be freed safely. Everything else is one click away. Read-only: buttons only
 // open other views.
 
-import { appCards, biggestPlace, clearables, type AppCard } from "../core/apps";
+import { appCards, biggestPlace, byVerdict, clearables, type AppCard } from "../core/apps";
 import { ago, spaceBuckets, type Bucket } from "../core/inventory";
 import { appKind, KIND_TEXT, type AppKind } from "../core/kinds";
 import type { Tree } from "../core/tree";
 import { count, counted, human } from "../core/util";
 import { GROUP_TEXT, yourFiles, type GroupId } from "../core/yours";
 import { clear, h } from "./dom";
+import { kindIcon } from "./kindicons";
 import type { MoveInfo } from "../platform";
 import { needsAttention } from "./move";
 
@@ -27,13 +29,17 @@ export interface HomeHandlers {
   openGroup(group: GroupId): void;
   /** An app's icon (or a letter tile). */
   appIcon(owner: number, name: string): HTMLElement;
-  /** Removed items still waiting (null: removing not available here). */
-  removed(): { count: number; bytes: number } | null;
+  /** Removed items still waiting (null: removing not available here); `byDrive`: their bytes per
+   * drive root, which still take space there until deleted for good (D156). */
+  removed(): { count: number; bytes: number; byDrive?: Record<string, number> } | null;
   showRemoved(): void;
   /** The detailed numbers page (the old Overview). */
   overview(): void;
   /** How many days removed items can be put back. */
   retention(): number;
+  /** The scanned drive's size and free space, read now (null: not known, e.g. a saved scan in
+   * the browser). */
+  drive?(): DriveSpace | null;
   /** Apps moved to another drive (B11); empty when moving is off. */
   moves?(): MoveInfo[];
   /** Open a move that needs the person (check it, or finish it). */
@@ -49,8 +55,52 @@ const BAR: { id: Bucket; label: string; color: string; about?: string }[] = [
   { id: "apps", label: "Apps", color: "var(--accent)" },
   { id: "yours", label: "Your files", color: "#e08a3c" },
   { id: "windows", label: "Windows", color: "#5b6b8c" },
-  { id: "other", label: "Other", color: "var(--line)", about: "Space no app claims, outside your own folders: tools unpacked by hand, old copies, game libraries outside Program Files." },
+  // A mid grey, so "Other" (in use) never looks like the empty track that means Free (D155).
+  { id: "other", label: "Other", color: "color-mix(in srgb, var(--text-2) 50%, var(--panel-2))", about: "Space no app claims, outside your own folders: tools unpacked by hand, old copies, game libraries outside Program Files." },
 ];
+
+/** The drive as Windows counts it now: its size and free space, in bytes. */
+export interface DriveSpace {
+  /** The drive's root, like C:\\ */
+  root: string;
+  total: number;
+  free: number;
+}
+
+/** Beyond the scan's own parts: free space, and space in use that the scan did not count. */
+export interface DriveParts {
+  free: number;
+  /** Removed items kept on this drive (the scan skips them; they still take space, D156). */
+  waiting: number;
+  /** In use on the drive but not in the scan: other people's folders and Windows' own hidden
+   * places for a whole drive; for a folder, the rest of the drive. Never below 0. */
+  unseen: number;
+}
+
+/**
+ * How the drive splits beyond what the scan saw (F02, D155). `scanned` is what the scan counted.
+ * Windows' "used" can be a little below the scan's count (compressed files, a drive that changed
+ * since the scan); then nothing is "not looked at".
+ */
+export function driveParts(drive: DriveSpace, scanned: number, held = 0): DriveParts {
+  const used = Math.max(0, drive.total - drive.free);
+  const outside = Math.max(0, used - scanned);
+  const waiting = Math.min(Math.max(0, held), outside);
+  return { free: Math.max(0, drive.free), waiting, unseen: outside - waiting };
+}
+
+/** The drive's root (C:\\) when every scanned root is on one drive, else null (two drives, or a
+ * network path). */
+export function driveOf(roots: string[]): string | null {
+  const letters = new Set(roots.map((r) => /^([a-z]):/i.exec(r)?.[1]?.toUpperCase() ?? ""));
+  if (letters.size !== 1 || letters.has("")) return null;
+  return `${[...letters][0]}:\\`;
+}
+
+/** The scan is of one whole drive (C:\\), not a folder on it. */
+export function wholeDrive(roots: string[]): boolean {
+  return roots.length === 1 && /^[a-z]:\\?$/i.test(roots[0]);
+}
 
 interface Thing {
   name: string;
@@ -66,8 +116,12 @@ interface Thing {
 export interface HomeFacts {
   total: number;
   buckets: Record<Bucket, number>;
+  /** "Can go" only: what is sure to be safe. */
   freeable: number;
   freeableCount: number;
+  /** "Look first": usually fine, but for the person to check. Never added to the safe number (D159). */
+  lookFirst: number;
+  lookFirstCount: number;
   unused: AppCard[];
   unusedBytes: number;
   games: AppCard[];
@@ -78,7 +132,7 @@ export interface HomeFacts {
 export function homeFacts(tree: Tree, now: number, kinds: Record<string, AppKind>): HomeFacts {
   const roots: number[] = [];
   for (let c = tree.firstChild[0]; c >= 0; c = tree.nextSibling[c]) roots.push(c);
-  const clear = clearables(tree, roots);
+  const { safe, probably_safe: look } = byVerdict(clearables(tree, roots));
   const cards = appCards(tree).filter((c) => c.bytes > 0);
   const kindOf = (c: AppCard): AppKind => appKind(tree, c.owner, kinds);
   const unused = cards.filter((c) => {
@@ -89,8 +143,10 @@ export function homeFacts(tree: Tree, now: number, kinds: Record<string, AppKind
   return {
     total: tree.agg[0],
     buckets: spaceBuckets(tree),
-    freeable: clear.reduce((a, c) => a + c.bytes, 0),
-    freeableCount: clear.length,
+    freeable: safe.bytes,
+    freeableCount: safe.items.length,
+    lookFirst: look.bytes,
+    lookFirstCount: look.items.length,
     unused,
     unusedBytes: unused.reduce((a, c) => a + c.bytes, 0),
     games,
@@ -112,31 +168,50 @@ export class HomeView {
     clear(this.el);
     const page = h("div", { class: "home" });
 
-    // How full it is.
-    const names: string[] = [];
-    for (let c = tree.firstChild[0]; c >= 0; c = tree.nextSibling[c]) names.push(tree.names[c].replace(/[\\/]+$/, ""));
-    const bar = h("div", { class: "hm-bar", attrs: { role: "img", "aria-label": BAR.map((b) => `${b.label} ${human(f.buckets[b.id])}`).join(", ") } });
-    const legend = h("div", { class: "hm-legend" });
-    const total = Math.max(1, BAR.reduce((a, b) => a + f.buckets[b.id], 0));
-    for (const b of BAR) {
-      const part = h("span", {});
-      part.style.width = `${(f.buckets[b.id] / total) * 100}%`;
-      part.style.background = b.color;
-      bar.append(part);
-      const dot = h("span", { class: "dot" });
-      dot.style.background = b.color;
-      legend.append(h("span", b.about ? { attrs: { title: b.about } } : {}, dot, `${b.label} `, h("b", {}, human(f.buckets[b.id]))));
+    // How full it is: free space as Windows counts it (D155), then what the scan found.
+    const roots: string[] = [];
+    for (let c = tree.firstChild[0]; c >= 0; c = tree.nextSibling[c]) roots.push(tree.names[c]);
+    const names = roots.map((r) => r.replace(/[\\/]+$/, ""));
+    const drive = this.on.drive?.() ?? null;
+    const whole = wholeDrive(roots);
+    const rm = this.on.removed();
+    const extra = drive ? driveParts(drive, f.total, rm?.byDrive?.[drive.root] ?? 0) : null;
+    const parts: { label: string; bytes: number; cls: string; color?: string; about?: string }[] = BAR.map((b) => ({ label: b.label, bytes: f.buckets[b.id], cls: `hm-${b.id}`, color: b.color, about: b.about }));
+    if (extra && extra.waiting > 0) {
+      parts.push({ label: "Removed, waiting", bytes: extra.waiting, cls: "hm-waiting", about: "Removed items, kept for a while so you can put them back. They still take space until they are deleted for good. The Removed tab says when." });
     }
+    if (extra && extra.unseen > 0) {
+      parts.push({ label: "Not looked at", bytes: extra.unseen, cls: "hm-unseen", about: whole
+        ? "In use, but this scan could not read it: other people's folders, Windows' own hidden places, or what changed since the scan."
+        : `The rest of ${drive?.root ?? "the drive"}, outside what you scanned.` });
+    }
+    if (extra) parts.push({ label: "Free", bytes: extra.free, cls: "hm-freepart", about: "Free space, as Windows counts it now." });
+    const bar = h("div", { class: "hm-bar", attrs: { role: "img", "aria-label": parts.map((b) => `${b.label} ${human(b.bytes)}`).join(", ") } });
+    const legend = h("div", { class: "hm-legend" });
+    const total = Math.max(1, drive ? drive.total : parts.reduce((a, b) => a + b.bytes, 0));
+    for (const b of parts) {
+      const part = h("span", { class: b.cls });
+      part.style.width = `${(b.bytes / total) * 100}%`;
+      if (b.color) part.style.background = b.color;
+      bar.append(part);
+      const dot = h("span", { class: `dot ${b.cls}` });
+      if (b.color) dot.style.background = b.color;
+      legend.append(h("span", b.about ? { attrs: { title: b.about } } : {}, dot, `${b.label} `, h("b", {}, human(b.bytes))));
+    }
+    const used = drive ? Math.max(0, drive.total - drive.free) : 0;
     page.append(h("section", { class: "hm-head" },
       h("p", { class: "quiet" }, `${names.join(", ") || "Scan"} · ${scanned}`),
-      h("h1", {}, `${human(f.total)} used`),
+      h("h1", {}, drive ? `${human(drive.free)} free of ${human(drive.total)}` : `${human(f.total)} used`),
+      drive ? h("p", { class: "hm-sub" }, whole
+        ? `${human(used)} in use. Rhizome looked at ${human(f.total)} of it.`
+        : `${human(f.total)} in ${names.join(", ")}.`) : null,
       bar, legend));
 
     // What people come to do.
     const tile = (title: string, text: string, onclick: () => void, primary = false, icon = ""): HTMLElement =>
       h("button", { class: `hm-task${primary ? " primary" : ""}`, onclick }, h("span", { class: "hm-ico", attrs: { "aria-hidden": "true" } }, icon), h("span", { class: "hm-tt" }, h("b", {}, title), h("span", {}, text)));
     page.append(h("section", { class: "hm-tasks", attrs: { "aria-label": "What do you want to do?" } },
-      tile("Free up space", f.freeable > 0 ? `Step by step, safest first. ${human(f.freeable)} can go right away.` : "Step by step, safest first.", () => this.on.freeUp(1), true, "↧"),
+      tile("Free up space", f.freeable > 0 ? `Step by step, safest first. ${human(f.freeable)} can go safely.` : "Step by step, safest first.", () => this.on.freeUp(1), true, "↧"),
       tile("What's taking my space?", "Everything, biggest first, in plain words.", () => this.on.biggest(), false, "◎"),
       tile("My apps", "By kind and size, when you last used each one.", () => this.on.apps(), false, "▦"),
       tile("My files", "Videos, pictures, documents, projects, downloads.", () => this.on.files(), false, "▤")));
@@ -168,15 +243,16 @@ export class HomeView {
     right.append(h("div", { class: "hm-free" },
       h("p", {}, "Can be freed safely"),
       h("b", {}, human(f.freeable)),
-      h("p", {}, f.freeable > 0 ? `${f.freeableCount === 1 ? "1 cache or leftover that an app makes" : `${count(f.freeableCount)} caches and leftovers that apps make`} again by themselves. You can put anything back for ${this.on.retention()} days.` : "Nothing found that is sure to be safe. Your apps and files are left alone."),
+      h("p", {}, f.freeable > 0 ? `${f.freeableCount === 1 ? "1 thing" : `${count(f.freeableCount)} things`} your apps make again by themselves. Keep them ${count(this.on.retention())} days to be able to put them back, or delete them for good to get the space today.` : "Nothing found that is sure to be safe. Your apps and files are left alone."),
       f.freeable > 0 ? h("button", { onclick: () => this.on.freeUp(1) }, "Review and free it") : null));
     const look = h("div", { class: "hm-look" }, h("p", { class: "hm-lt" }, "Worth a look"));
     const lookRow = (label: string, value: string, onclick: () => void): HTMLElement => h("button", { class: "hm-lrow", onclick }, h("span", {}, label), h("b", {}, value));
+    // Not part of the safe number above: these are for the person to check first (D159).
+    if (f.lookFirstCount) look.append(lookRow("May go too, but look first", `${counted(f.lookFirstCount, "place")} · ${human(f.lookFirst)}`, () => this.on.freeUp(1)));
     if (f.unused.length) look.append(lookRow("Apps not used in 6+ months", `${counted(f.unused.length, "app")} · ${human(f.unusedBytes)}`, () => this.on.freeUp(2)));
     if (f.games.length) look.append(lookRow("Games you could move to another drive", human(f.gamesBytes), () => this.on.freeUp(3)));
     if (look.childElementCount > 1) right.append(look);
-    const rm = this.on.removed();
-    if (rm && rm.count > 0) right.append(h("button", { class: "hm-lrow hm-removed", onclick: () => this.on.showRemoved() }, h("span", {}, `Removed, can still be put back`), h("b", {}, `${count(rm.count)} · ${human(rm.bytes)}`)));
+    if (rm && rm.count > 0) right.append(h("button", { class: "hm-lrow hm-removed", onclick: () => this.on.showRemoved() }, h("span", {}, "Removed: can be put back, still takes space"), h("b", {}, `${count(rm.count)} · ${human(rm.bytes)}`)));
     if (moves.length) right.append(h("button", { class: "hm-lrow hm-removed", onclick: () => this.on.openMoves?.() }, h("span", {}, "Moved apps"), h("b", {}, count(moves.filter((m) => m.state === "done" || m.state === "waiting").length))));
     right.append(h("button", { class: "textlink", onclick: () => this.on.overview() }, "All the numbers"));
 
@@ -213,7 +289,7 @@ export class HomeView {
         bytes: g.bytes,
         used: "",
         usedTone: "",
-        icon: h("span", { class: "ap-icon letter", attrs: { "aria-hidden": "true" } }, t.mark),
+        icon: h("span", { class: `ap-icon letter g-${g.id}`, attrs: { "aria-hidden": "true" } }, kindIcon(g.id, 17)),
         open: () => this.on.openGroup(g.id),
       });
     }

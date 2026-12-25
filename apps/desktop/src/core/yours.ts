@@ -8,15 +8,15 @@ import type { Tree } from "./tree";
 
 export type GroupId = "videos" | "pictures" | "music" | "documents" | "projects" | "downloads" | "archives" | "other";
 
-export const GROUP_TEXT: Record<GroupId, { title: string; about: string; mark: string }> = {
-  videos: { title: "Videos", about: "Recordings, phone videos and other videos.", mark: "▶" },
-  pictures: { title: "Pictures", about: "Screenshots, camera photos, wallpapers and other pictures.", mark: "◩" },
-  music: { title: "Music & audio", about: "Songs, voice recordings and other sound files.", mark: "♪" },
-  documents: { title: "Documents", about: "PDFs, Word, Excel, PowerPoint and text files.", mark: "≡" },
-  projects: { title: "Code projects", about: "Folders with a project file (.git, package.json, Cargo.toml, ...). Counted whole, whatever is inside.", mark: "{}" },
-  downloads: { title: "Downloads", about: "Everything in your Downloads folders.", mark: "↓" },
-  archives: { title: "Archives & installers", about: "Zip, rar and 7z files, disk images and setup programs outside Downloads.", mark: "▣" },
-  other: { title: "Other files", about: "Your files of other kinds: game files, programs and things Rhizome cannot sort.", mark: "…" },
+export const GROUP_TEXT: Record<GroupId, { title: string; about: string }> = {
+  videos: { title: "Videos", about: "Recordings, phone videos and other videos." },
+  pictures: { title: "Pictures", about: "Screenshots, camera photos, wallpapers and other pictures." },
+  music: { title: "Music & audio", about: "Songs, voice recordings and other sound files." },
+  documents: { title: "Documents", about: "PDFs, Word, Excel, PowerPoint and text files." },
+  projects: { title: "Code projects", about: "Folders with a project file (.git, package.json, Cargo.toml, ...). Counted whole, whatever is inside." },
+  downloads: { title: "Downloads", about: "Everything in your Downloads folders." },
+  archives: { title: "Archives & installers", about: "Zip, rar and 7z files, disk images and setup programs outside Downloads." },
+  other: { title: "Other files", about: "Your files of other kinds: game files, programs and things Rhizome cannot sort." },
 };
 
 export const GROUPS: GroupId[] = ["videos", "pictures", "music", "documents", "projects", "downloads", "archives", "other"];

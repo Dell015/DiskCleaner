@@ -8,17 +8,17 @@ import { KIND, type ViewData } from "./core/format";
 import { DEFAULT_LOD, nodeKey, selectVisible, type Visible, type VisItem } from "./core/lod";
 import { search } from "./core/search";
 import type { Tree } from "./core/tree";
-import { count, getSizeUnits, human, SIZE_UNITS, setSizeUnits, type SizeUnits } from "./core/util";
+import { count, counted, getSizeUnits, human, SIZE_UNITS, setSizeUnits, type SizeUnits } from "./core/util";
 import type { LoaderReply, LoaderRequest } from "./loader.worker";
 import { LiveTree, simulateLive, type LiveEvent, type LiveSummary } from "./live";
-import { appsInstalled, cleaningAvailable, folderSizes, pathsExist, type Removal, emptyCleanup, emptyExpired, expiredCleanups, listCleanups, missingHolding, removeItems, restoreItems, uninstallApp, usePretendCleaning, type CleanupInfo } from "./platform";
-import { attach, daysLeft, detach, eligibility, outermost } from "./core/cleanup";
+import { appsInstalled, cleaningAvailable, driveSpace, folderSizes, pretendDeleted, pathsExist, type Removal, emptyCleanup, emptyExpired, expiredCleanups, listCleanups, missingHolding, pretendInUse, pretendSlow, removeItems, restoreItems, uninstallApp, usePretendCleaning, type CleanupInfo, type PickRequest } from "./platform";
+import { askFirst, attach, biggestNames, daysLeft, deletedText, detach, eligibility, going, inUseNote, keptDays, outermost, placeName } from "./core/cleanup";
 import type { PickHandlers } from "./panels/explorer";
 import { aiStatus, appIcons, cancelDupes, cancelScan, confirmDrive, findDupes, isDesktop, isDriveRoot, latestReport, pickFolder, saveScan, setAiAccess, setAiScope, startScan, suggestedFolders } from "./platform";
 import { applyDupEvent, emptyDups, pathFinder, simulateDups, type DupEvent, type DupState } from "./core/dupes";
 import { makeDemo } from "./core/demo";
 import { checkView } from "./core/format";
-import { HomeView } from "./panels/home";
+import { driveOf, HomeView, type DriveSpace } from "./panels/home";
 import { GROUP_TEXT, yourFiles, type Group, type GroupId } from "./core/yours";
 import { appCards, biggestPlace, type AppCard } from "./core/apps";
 import { MoveWindow } from "./panels/move";
@@ -324,15 +324,77 @@ function openLibrary(how: { owner?: number; group?: GroupId; section?: "all" | "
   else setViewMode("apps");
 }
 
-/** Removed items still waiting, as last read (null: removing is not available here). */
-let removedNow: { count: number; bytes: number } | null = null;
+/** Removed items still waiting, as last read (null: removing is not available here); `byDrive`:
+ * their bytes per drive root (C:\\), which still take space there (D156). */
+let removedNow: { count: number; bytes: number; byDrive: Record<string, number> } | null = null;
 let removedAsked = false;
 function noteRemoved(list: CleanupInfo[]): void {
   const held = list.flatMap((c) => c.items.filter((i) => i.state === "held"));
-  const next = { count: held.length, bytes: held.reduce((a, i) => a + i.bytes, 0) };
+  const byDrive: Record<string, number> = {};
+  for (const i of held) {
+    const d = /^([a-z]):/i.exec(i.original)?.[1]?.toUpperCase();
+    if (d) byDrive[`${d}:\\`] = (byDrive[`${d}:\\`] ?? 0) + i.bytes;
+  }
+  const next = { count: held.length, bytes: held.reduce((a, i) => a + i.bytes, 0), byDrive };
   const changed = !removedNow || removedNow.count !== next.count || removedNow.bytes !== next.bytes;
   removedNow = next;
   if (changed && settings.view === "home") renderHome(true);
+}
+
+/** Open the side panel at the Removed tab. */
+function openRemovedTab(): void {
+  app.classList.add("show-side");
+  app.classList.remove("no-side");
+  closeDrawer();
+  setTab("removed");
+}
+
+/** Something was removed, put back or deleted for good: read the drive and the Removed list again. */
+function spaceChanged(): void {
+  askDrive(true);
+  if (cleaningOn) void listCleanups().then(noteRemoved).catch(() => undefined);
+}
+
+// ---------- The drive's size and free space, as Windows counts them now (F02, D155) ----------
+
+/** The scanned drive's size and free space, as last read (null: not known here). */
+let driveNow: DriveSpace | null = null;
+let driveAsked = { root: "", at: 0 };
+/** The browser demo is shown (it gets a stand-in drive, so its Home looks like the app's). */
+let demoShown = false;
+/** Browser demo: a 1 TB drive with 14 GB the scan "could not read"; what was in use at the start. */
+const DEMO_DRIVE = 1_000_202_273_280;
+const DEMO_UNSEEN = 14e9;
+const demoUsed = new WeakMap<Tree, number>();
+
+/**
+ * Read the scanned drive's free space again (at most every 5 s, or at once with `now`), then
+ * redraw Home if it changed. A scan of folders on two drives, or of a network folder, has none.
+ */
+function askDrive(now = false): void {
+  const t = state.tree;
+  if (!t || t.n === 0) return;
+  const roots: string[] = [];
+  for (let c = t.firstChild[0]; c >= 0; c = t.nextSibling[c]) roots.push(t.names[c]);
+  const root = driveOf(roots);
+  const took = (d: { total: number; free: number } | null): void => {
+    const next = d && root ? { root, total: d.total, free: d.free } : null;
+    const changed = next?.total !== driveNow?.total || next?.free !== driveNow?.free || next?.root !== driveNow?.root;
+    driveNow = next;
+    if (changed && settings.view === "home") renderHome(true);
+  };
+  if (!root) return took(null);
+  if (!isDesktop()) {
+    if (!demoShown && !state.live) return took(null);
+    if (state.live?.active) return; // the stand-in is sized from the finished scan
+    // In use on the stand-in drive: what the demo scan counted at first (removing keeps it there).
+    if (!demoUsed.has(t)) demoUsed.set(t, t.agg[0] + DEMO_UNSEEN);
+    return took({ total: DEMO_DRIVE, free: DEMO_DRIVE - (demoUsed.get(t) ?? 0) + pretendDeleted() });
+  }
+  const at = Date.now();
+  if (!now && driveAsked.root === root && at - driveAsked.at < 5000) return;
+  driveAsked = { root, at };
+  void driveSpace(root).then(took, () => took(null));
 }
 
 // ---------- Moving apps to another drive (B11, D141) ----------
@@ -415,12 +477,8 @@ const home = new HomeView(byId("home"), {
   openGroup: (group) => openLibrary({ group }),
   appIcon: appIconEl,
   removed: () => removedNow,
-  showRemoved: () => {
-    app.classList.add("show-side");
-    app.classList.remove("no-side");
-    closeDrawer();
-    setTab("removed");
-  },
+  drive: () => driveNow,
+  showRemoved: () => openRemovedTab(),
   overview: () => setViewMode("overview"),
   retention: () => settings.retention,
   moves: () => (movingOn ? movesNow : []),
@@ -441,7 +499,7 @@ const free = new FreeView(byId("free"), {
   picked: () => {
     const t = state.tree;
     const nodes = pickedNodes();
-    return { count: nodes.length, bytes: t ? nodes.reduce((a, i) => a + t.agg[i], 0) : 0 };
+    return { count: nodes.length, bytes: t ? nodes.reduce((a, i) => a + going(t, i).bytes, 0) : 0 };
   },
   openApp: (owner) => openLibrary({ owner }),
   appIcon: appIconEl,
@@ -450,14 +508,15 @@ const free = new FreeView(byId("free"), {
   canMove: () => movingOn,
   moveApp: (owner) => openMove(owner),
 });
-(window as unknown as { __dc: unknown }).__dc = { state, view, settings, refresh: () => refresh(false), reveal: (n: number) => reveal(n), scanFolder: (p?: string) => scanFolder(p), setViewMode: (m: ViewMode) => setViewMode(m), goFolder: (i: number) => goFolder(i), curFolder: () => curFolder(), findDups: (w: number) => startDups(w) };
+(window as unknown as { __dc: unknown }).__dc = { state, view, settings, refresh: () => refresh(false), reveal: (n: number) => reveal(n), scanFolder: (p?: string) => scanFolder(p), setViewMode: (m: ViewMode) => setViewMode(m), goFolder: (i: number) => goFolder(i), curFolder: () => curFolder(), findDups: (w: number) => startDups(w), askExpired: () => emptyOld(), pretendInUse, pretendSlow };
 // Development builds only: the smoke test calls the real removal path without clicking.
-if (import.meta.env.DEV) (window as unknown as { __dcRemove: unknown }).__dcRemove = (paths: string[]) => removeItems(paths.map((path) => ({ path, checked: true, understood: true })), () => undefined);
+if (import.meta.env.DEV) (window as unknown as { __dcRemove: unknown }).__dcRemove = (paths: string[]) => removeItems(paths.map((path) => ({ path, checked: true, understood: true })), () => undefined, settings.retention);
 
 // ---------- loading ----------
 
 let worker: Worker | null = null;
 function load(req: LoaderRequest): void {
+  demoShown = req.type === "demo";
   worker?.terminate();
   worker = new Worker(new URL("./loader.worker.ts", import.meta.url), { type: "module" });
   byId("loading").hidden = false;
@@ -790,6 +849,7 @@ function onLiveEvent(id: number, e: LiveEvent): void {
       if (e.status === "cancelled") toast("Scan stopped. The picture shows what was read; no checks were run.");
       else if (e.status === "partial") toast(`Done. ${count(e.errors)} entries could not be read (usually folders Windows keeps private).`);
       else if (!e.apps_known) toast("Done. Installed apps could not be read, so owners and leftovers are missing.");
+      else toast("Scan finished.");
       break;
     }
     case "failed":
@@ -1228,6 +1288,7 @@ function renderHome(force = false): void {
   const tree = state.tree;
   if (settings.view !== "home" || !tree || tree.n === 0) return;
   home.show(tree, scanNow(), scannedText(), force);
+  askDrive();
   // How much is waiting in the holding folder (read once; the Removed tab keeps it current).
   if (!removedAsked && cleaningOn) {
     removedAsked = true;
@@ -1260,8 +1321,9 @@ function takeOver(): void {
 function applyViewMode(): void {
   const files = settings.view === "files";
   app.classList.toggle("files", settings.view !== "map");
-  // Files in the calm look keeps the side panel for details: hidden until something is picked (D150, style.css).
-  app.classList.toggle("view-files", files);
+  // Files and All the numbers in the calm look keep the side panel for details: hidden until
+  // something is picked or More → Clean-up list asks for it (D150, D151, style.css).
+  app.classList.toggle("side-ask", files || settings.view === "overview");
   byId("explorer").hidden = !files;
   byId("overview").hidden = settings.view !== "overview";
   byId("appsView").hidden = settings.view !== "apps";
@@ -1456,7 +1518,7 @@ function crumbs(): void {
       if (a === f) b.setAttribute("aria-current", "page");
       el.append(b);
     }
-    el.scrollLeft = el.scrollWidth;
+    fitCrumbs();
     return;
   }
   const target = selectedNode() ?? pictureRoot();
@@ -1470,9 +1532,41 @@ function crumbs(): void {
     if (a === target) b.setAttribute("aria-current", "page");
     el.append(b);
   }
-  // Long paths: keep the end in view.
-  el.scrollLeft = el.scrollWidth;
+  fitCrumbs();
 }
+
+/** Long paths: crumbs that do not fit leave from the left, whole, behind one « button that goes to
+ * the deepest of them; no crumb is ever shown cut (D151). Redone when the window changes size. */
+function fitCrumbs(): void {
+  const el = byId("crumbs");
+  el.querySelector(".crumb-more")?.remove();
+  const kids = [...el.children] as HTMLElement[];
+  for (const k of kids) k.hidden = false;
+  if (el.scrollWidth <= el.clientWidth + 1) return;
+  const more = h("button", { class: "crumb-more" }, "«");
+  el.prepend(more);
+  for (let k = 0; k < kids.length && el.scrollWidth > el.clientWidth + 1; k++) kids[k].hidden = true;
+  // A separator left in front of the first crumb still shown goes too.
+  const first = kids.find((k) => !k.hidden);
+  if (first?.classList.contains("sep")) first.hidden = true;
+  const earlier = kids.filter((k) => k.hidden && k.tagName === "BUTTON");
+  more.title = `Earlier folders: ${earlier.map((k) => k.textContent ?? "").join(" / ")}`;
+  more.setAttribute("aria-label", "Earlier folders");
+  more.setAttribute("aria-haspopup", "menu");
+  // A menu of every hidden folder, so none of them can only be reached by widening the window (F19).
+  more.addEventListener("click", (e) => {
+    e.stopPropagation(); // a click outside the menu closes it
+    const menu = byId("menu");
+    const at = more.getBoundingClientRect();
+    clear(menu);
+    for (const k of earlier) menu.append(h("button", { attrs: { role: "menuitem" }, onclick: () => { hideMenu(); k.click(); } }, k.textContent ?? ""));
+    menu.hidden = false;
+    menu.style.left = `${at.left}px`;
+    menu.style.top = `${at.bottom + 4}px`;
+    (menu.firstElementChild as HTMLElement | null)?.focus();
+  });
+}
+addEventListener("resize", () => fitCrumbs());
 
 // ---------- side column ----------
 
@@ -1515,19 +1609,35 @@ function pickbar(): void {
     bar.hidden = true;
     return;
   }
-  const bytes = nodes.reduce((a, i) => a + t.agg[i], 0);
+  const bytes = nodes.reduce((a, i) => a + going(t, i).bytes, 0);
   byId("pickText").textContent = `${count(nodes.length)} selected · ${human(bytes)}`;
   bar.hidden = false;
 }
 
 const GROUP_LABEL: Record<string, string> = {
-  safe: "Safe: rebuilds itself or is never needed again",
-  probably_safe: "Probably safe: tick each one you have checked",
+  safe: "Can go: made again by its app, or never needed again",
+  probably_safe: "Look first: tick each one you have checked",
   your_call: "Your own files",
   never: "Will not be removed",
 };
 
-let holdTimer = 0;
+/** The review's "When should the space come back?" (D156): "keep" (the default), "now", or "" when
+ * nothing is chosen yet (a nearly full drive asks the person to choose). */
+function reviewWhen(): "keep" | "now" | "" {
+  if (byId("whenBox").hidden) return "keep";
+  const v = document.querySelector<HTMLInputElement>('input[name="rvWhen"]:checked')?.value;
+  return v === "keep" || v === "now" ? v : "";
+}
+
+/** The day removed items are deleted for good if kept, as "19 January". */
+function keptUntil(): string {
+  return new Date(Date.now() + settings.retention * 86_400_000).toLocaleDateString(undefined, { day: "numeric", month: "long" });
+}
+
+/** Less than 10 GB or a tenth of the drive free: keeping removed items frees nothing it needs now. */
+function nearlyFull(): boolean {
+  return Boolean(driveNow && driveNow.free < Math.max(10e9, driveNow.total * 0.1));
+}
 
 function reviewReady(): { ok: boolean; own: boolean } {
   const t = state.tree;
@@ -1543,7 +1653,7 @@ function reviewReady(): { ok: boolean; own: boolean } {
     if (g === "probably_safe" && !picks.get(i)) unticked = true;
   }
   const fresh = scanAgeMinutes() < SCAN_FRESH_MINUTES;
-  const ok = any && fresh && !unticked && (!own || byId<HTMLInputElement>("ownOk").checked);
+  const ok = any && fresh && !unticked && (!own || byId<HTMLInputElement>("ownOk").checked) && reviewWhen() !== "";
   return { ok, own };
 }
 
@@ -1553,6 +1663,9 @@ function renderReview(): void {
   clear(list);
   if (!t) return;
   const nodes = pickedNodes();
+  // Only what will really go: newer files stay in an "older than N days" folder (D157).
+  const size = new Map(nodes.map((i) => [i, going(t, i).bytes]));
+  const sizeOf = (i: number): number => size.get(i) ?? 0;
   const groups = new Map<string, number[]>();
   for (const i of nodes) {
     const g = eligibility(t, i).group;
@@ -1562,10 +1675,10 @@ function renderReview(): void {
   for (const g of ["safe", "probably_safe", "your_call", "never"]) {
     const items = groups.get(g);
     if (!items?.length) continue;
-    const bytes = items.reduce((a, i) => a + t.agg[i], 0);
+    const bytes = items.reduce((a, i) => a + sizeOf(i), 0);
     if (g !== "never") total += bytes;
     const sec = h("section", { class: `rv-group rv-${g}` }, h("h3", {}, GROUP_LABEL[g], h("span", { class: "quiet" }, ` ${count(items.length)} · ${human(bytes)}`)));
-    for (const i of items.sort((a, b) => t.agg[b] - t.agg[a])) {
+    for (const i of items.sort((a, b) => sizeOf(b) - sizeOf(a))) {
       const e = eligibility(t, i);
       const row = h("div", { class: "rv-row" },
         g === "probably_safe" ? (() => {
@@ -1575,10 +1688,11 @@ function renderReview(): void {
           return h("label", { class: "rv-tick", title: "I checked this" }, c, "checked");
         })() : null,
         h("div", { class: "rv-main" },
-          h("b", {}, t.names[i]),
+          h("b", {}, placeName(t.path(i))),
           h("span", { class: "path" }, t.path(i)),
-          h("span", { class: "quiet" }, g === "never" ? e.why : g === "your_call" ? "Your own file or folder: Rhizome has no opinion on it." : e.why)),
-        h("span", { class: "rv-size" }, human(t.agg[i])),
+          h("span", { class: "quiet" }, g === "never" ? e.why : g === "your_call" ? "Your own file or folder: Rhizome has no opinion on it." : e.why),
+          g !== "never" && e.reason && inUseNote(e.reason) ? h("span", { class: "quiet" }, inUseNote(e.reason)) : null),
+        h("span", { class: "rv-size" }, human(sizeOf(i))),
         h("button", { class: "rv-x", title: "Leave it out", attrs: { "aria-label": `Leave ${t.names[i]} out` }, onclick: () => { picks.delete(i); pickbar(); renderReview(); renderFlat(); renderSide(); } }, "×"));
       sec.append(row);
     }
@@ -1593,22 +1707,47 @@ function renderReview(): void {
       ? `That is a lot: ${human(total)} in total. Look through the list once more before you go on.`
       : "";
   warn.hidden = !warn.textContent;
-  byId("reviewNote").textContent = `Nothing is deleted now: removed items move to a holding folder on the same drive and are deleted for good after ${settings.retention} days. You can restore them from the Removed tab until then. Each item is checked again right before it moves; anything that changed or is in use is skipped.`;
-  byId("ownBox").hidden = !groups.get("your_call")?.length;
+  // When the space comes back (F03, D156): removed items stay on the same drive until they are
+  // deleted for good, so say when, and offer to delete them now. Own files always wait.
+  const own = Boolean(groups.get("your_call")?.length);
+  const canNow = Boolean(groups.get("safe")?.length || groups.get("probably_safe")?.length);
+  const days = settings.retention;
+  const date = keptUntil();
+  byId("whenBox").hidden = !canNow;
+  clear(byId("whenKeep"));
+  byId("whenKeep").append(h("b", {}, `Keep them ${count(days)} days`), `: you can put them back. The space is free on ${date}, not today, when they are deleted for good.`);
+  clear(byId("whenNow"));
+  byId("whenNow").append(h("b", {}, "Delete them for good now"), " and get the space back today. They cannot be put back.");
+  const whenNote = [
+    nearlyFull() ? `Your drive is nearly full, and kept items still take space until ${date}. Choose one.` : "",
+    own ? `Your own files are always kept ${count(days)} days, so you can put them back.` : "",
+  ].filter(Boolean).join(" ");
+  byId("whenNote").textContent = whenNote;
+  byId("whenNote").hidden = !whenNote;
+  byId("reviewNote").textContent = canNow
+    ? "Each item is checked again right before it goes; anything that changed or is in use is skipped."
+    : `Removed items are kept ${count(days)} days, until ${date}, so you can put them back from the Removed tab. They still take space on the drive until then. Each item is checked again right before it moves; anything that changed or is in use is skipped.`;
+  byId("ownBox").hidden = !own;
   updateReviewButton();
 }
 
 function updateReviewButton(): void {
   const { ok, own } = reviewReady();
+  const now = reviewWhen() === "now";
   const go = byId<HTMLButtonElement>("reviewGo");
   go.disabled = !ok;
-  go.classList.toggle("hold", own);
-  go.querySelector(".label")!.textContent = own ? "Hold to remove" : "Remove";
-  go.title = own ? "Press and hold for 1.5 seconds" : "";
+  // Deleting for good, like removing own files, needs a hold (D153).
+  go.classList.toggle("hold", own || now);
+  go.classList.toggle("primary", !now);
+  go.classList.toggle("danger", now);
+  go.querySelector(".label")!.textContent = now ? "Hold to delete for good" : own ? "Hold to remove" : "Remove";
+  go.title = own || now ? "Press and hold for 1.5 seconds" : "";
 }
 
 function openReview(): void {
   byId<HTMLInputElement>("ownOk").checked = false;
+  // Keep is the default; with a nearly full drive nothing is chosen, and the person picks (D156).
+  document.querySelectorAll<HTMLInputElement>('input[name="rvWhen"]').forEach((r) => { r.checked = r.value === "keep" && !nearlyFull(); });
   byId("reviewProgress").hidden = true;
   byId("reviewResult").hidden = true;
   for (const id of ["reviewList", "reviewNote"]) byId(id).hidden = false;
@@ -1618,6 +1757,16 @@ function openReview(): void {
   byId<HTMLDialogElement>("review").showModal();
 }
 
+/** Removing is running in the review window. It cannot be stopped halfway, so the window has no
+ * Cancel or Close then, Escape does nothing, and the list and choices cannot be changed (D159). */
+let reviewBusy = false;
+function setReviewBusy(on: boolean): void {
+  reviewBusy = on;
+  byId("reviewCancel").hidden = on;
+  byId("reviewClose").hidden = on;
+  for (const id of ["reviewList", "whenBox", "ownBox"]) byId(id).inert = on;
+}
+
 async function doRemove(): Promise<void> {
   const t = state.tree;
   if (!t || !reviewReady().ok) return;
@@ -1625,60 +1774,112 @@ async function doRemove(): Promise<void> {
   const byPath = new Map(nodes.map((i) => [t.path(i).toLowerCase(), i]));
   const ownOk = byId<HTMLInputElement>("ownOk").checked;
   // Each tick goes only with the items it was given for.
-  const requests = nodes.map((i) => {
+  const request = (i: number): PickRequest => {
     const g = eligibility(t, i).group;
     return { path: t.path(i), checked: g === "probably_safe" && Boolean(picks.get(i)), understood: g === "your_call" && ownOk };
-  });
+  };
+  // "Delete them for good now" (D156): removed as usual, then that cleanup is emptied at once by
+  // the engine (deleting only inside its holding folder). Own files are always kept.
+  const deleteNow = reviewWhen() === "now";
+  const keepDays = settings.retention;
+  const nowNodes = deleteNow ? nodes.filter((i) => eligibility(t, i).group !== "your_call") : [];
+  const keepNodes = nodes.filter((i) => !nowNodes.includes(i));
   byId<HTMLButtonElement>("reviewGo").hidden = true;
+  setReviewBusy(true);
   byId("reviewProgress").hidden = false;
   byId("reviewStep").textContent = "Checking and moving…";
+  const progress = (d: number, n: number): void => {
+    byId("reviewFill").style.width = `${n ? (d / n) * 100 : 100}%`;
+    byId("reviewStep").textContent = `${count(d)} of ${count(n)}`;
+  };
+  const nodesOf = (held: [string, number][]): number[] => held.flatMap(([p]) => {
+    const i = byPath.get(p.toLowerCase());
+    return i === undefined ? [] : going(t, i).nodes;
+  });
   try {
-    const r = await removeItems(requests, (d, n) => {
-      byId("reviewFill").style.width = `${n ? (d / n) * 100 : 100}%`;
-      byId("reviewStep").textContent = `${count(d)} of ${count(n)}`;
-    });
-    const gone: number[] = [];
-    for (const [p] of r.held) {
-      const i = byPath.get(p.toLowerCase());
-      if (i !== undefined) gone.push(i);
+    const skipped: [string, string][] = [];
+    let deleted = 0;
+    let deletedItems = 0;
+    let notDeleted = "";
+    if (nowNodes.length) {
+      const r = await removeItems(nowNodes.map(request), progress, keepDays);
+      skipped.push(...r.skipped);
+      for (const i of nodesOf(r.held)) detach(t, i);
+      if (r.id) {
+        byId("reviewStep").textContent = "Deleting for good…";
+        const moved = r.held.reduce((a, [, b]) => a + b, 0);
+        try {
+          deleted = await emptyCleanup(r.id);
+          deletedItems = r.held.length;
+          // Anything that could not be deleted now (in use) stays in the Removed tab.
+          if (deleted < moved) notDeleted = `${human(moved - deleted)} could not be deleted now (a program may be using it). It is still in the Removed tab, so you can try again later.`;
+        } catch (err) {
+          notDeleted = `They were removed but not deleted for good (${String(err)}). They are kept in the Removed tab.`;
+        }
+      }
     }
-    for (const i of gone) detach(t, i);
-    if (r.id) removedNodes.set(r.id, gone);
+    let kept: Removal = { id: "", held: [], skipped: [] };
+    if (keepNodes.length) {
+      kept = await removeItems(keepNodes.map(request), progress, keepDays);
+      skipped.push(...kept.skipped);
+      const gone = nodesOf(kept.held);
+      for (const i of gone) detach(t, i);
+      if (kept.id) removedNodes.set(kept.id, gone);
+    }
     picks.clear();
-    const freed = r.held.reduce((a, [, b]) => a + b, 0);
+    const keptBytes = kept.held.reduce((a, [, b]) => a + b, 0);
+    const date = keptUntil();
     const res = byId("reviewResult");
     clear(res);
-    res.append(h("p", { class: "lead" }, r.held.length ? `Removed ${count(r.held.length)} item${r.held.length === 1 ? "" : "s"} (${human(freed)}).` : "Nothing was removed."));
-    if (r.held.length) res.append(h("p", { class: "quiet" }, `They wait in the holding folder for ${settings.retention} days; restore them from the Removed tab.`));
-    if (r.skipped.length) {
-      res.append(h("p", {}, `${count(r.skipped.length)} skipped:`));
+    if (deletedItems) res.append(h("p", { class: "lead" }, `Deleted for good: ${human(deleted)} freed.`));
+    if (kept.held.length) {
+      res.append(h("p", { class: deletedItems ? "" : "lead" }, `Removed ${counted(kept.held.length, "item")} (${human(keptBytes)}).`),
+        h("p", { class: "quiet" }, `They are kept until ${date}, so you can put them back from the Removed tab. Your drive gets this space back then, when they are deleted for good. To free it sooner, delete them for good in the Removed tab.`));
+    }
+    if (notDeleted) res.append(h("p", { class: "warn" }, notDeleted));
+    if (!deletedItems && !kept.held.length) res.append(h("p", { class: "lead" }, "Nothing was removed."));
+    if (skipped.length) {
+      res.append(h("p", {}, `${count(skipped.length)} skipped:`));
+      // A skipped file is no failure (F14).
+      if (skipped.some(([, why]) => /in use|locked/.test(why))) res.append(h("p", { class: "quiet" }, "Things a program is using right now are skipped. That is normal, and nothing is wrong. To remove them too, close your apps or restart the computer, then try again."));
       const ul = h("ul", { class: "rv-skipped" });
-      for (const [p, why] of r.skipped.slice(0, 100)) ul.append(h("li", {}, h("span", { class: "path" }, p), h("span", { class: "quiet" }, why)));
+      for (const [p, why] of skipped.slice(0, 100)) ul.append(h("li", {}, h("span", { class: "path" }, p), h("span", { class: "quiet" }, why)));
       res.append(ul);
     }
+    // Where to find them (F13): the Removed tab is out of sight in the calm look.
+    if (kept.held.length || notDeleted) res.append(h("button", { class: "textlink rv-see", onclick: () => { byId<HTMLDialogElement>("review").close(); openRemovedTab(); } }, "See what was removed"));
     res.hidden = false;
+    // The button that had the focus is gone. Not to Done: a key still held down would press it.
+    res.tabIndex = -1;
+    res.style.outline = "none"; // text, not a control: no ring around it
+    res.focus();
     byId("reviewProgress").hidden = true;
-    for (const id of ["reviewList", "reviewNote", "ownBox"]) byId(id).hidden = true;
+    byId("reviewTotal").textContent = "";
+    for (const id of ["reviewList", "reviewNote", "ownBox", "whenBox"]) byId(id).hidden = true;
     byId<HTMLButtonElement>("reviewCancel").textContent = "Done";
     pickbar();
     renderFlat();
     refresh(false);
     renderSide();
-    if (r.id) toastAction(`Removed ${human(freed)}.`, "Undo", () => void undoCleanup(r.id));
+    spaceChanged();
+    if (kept.id) toastAction(`Removed ${human(keptBytes)}, kept until ${date}.`, "Undo", () => void undoCleanup(kept.id));
+    else if (deletedItems) toast(`Deleted for good: ${human(deleted)} freed.`);
   } catch (err) {
     byId("reviewProgress").hidden = true;
     showError(String(err));
     byId<HTMLButtonElement>("reviewGo").hidden = false;
+  } finally {
+    setReviewBusy(false);
   }
 }
 
 /**
  * Remove folders an app left behind after it was uninstalled from the Library (D133). Rust
  * judges each one again: it must have been that app's in the latest scan, and the app must be
- * gone from Windows' list now. They go to the holding folder like everything else.
+ * gone from Windows' list now. They go to the Removed tab like everything else.
  */
 async function removeLeftBehind(app: string, paths: string[]): Promise<Removal> {
-  const r = await removeItems(paths.map((path) => ({ path, checked: true, understood: true, leftBehindOf: app })), () => undefined);
+  const r = await removeItems(paths.map((path) => ({ path, checked: true, understood: true, leftBehindOf: app })), () => undefined, settings.retention);
   const t = state.tree;
   if (t) {
     const gone = r.held.map(([p]) => findPath(t, p)).filter((i) => i >= 0);
@@ -1687,6 +1888,7 @@ async function removeLeftBehind(app: string, paths: string[]): Promise<Removal> 
     renderSide();
   }
   const freed = r.held.reduce((a, [, b]) => a + b, 0);
+  spaceChanged();
   if (r.id) toastAction(`Removed ${human(freed)} left behind by ${app}.`, "Undo", () => void undoCleanup(r.id));
   return r;
 }
@@ -1695,13 +1897,27 @@ async function undoCleanup(id: string, only: [string, number][] | null = null): 
   try {
     const r = await restoreItems(id, only);
     const t = state.tree;
-    if (t && !only) for (const i of removedNodes.get(id) ?? []) attach(t, i);
-    if (!only) removedNodes.delete(id);
+    // Put back into the picture too, when this session took it out.
+    const out = removedNodes.get(id) ?? [];
+    const places = r.back.map(([from]) => from.toLowerCase());
+    const isBack = (i: number): boolean => {
+      const path = (t?.path(i) ?? "").toLowerCase();
+      return places.some((p) => path === p || path.startsWith(`${p}\\`));
+    };
+    const back = t ? out.filter(isBack) : [];
+    if (t) for (const i of back) attach(t, i);
+    const seen = back.length > 0;
+    const rest = out.filter((i) => !back.includes(i));
+    if (rest.length) removedNodes.set(id, rest);
+    else removedNodes.delete(id);
     renderFlat();
     refresh(false);
     renderSide();
+    spaceChanged();
     const note = r.problems.length ? ` ${count(r.problems.length)} could not: ${r.problems[0].why}` : "";
-    toast(`Restored ${count(r.back.length)} item${r.back.length === 1 ? "" : "s"}.${only ? " Scan again to see them in the views." : ""}${note}`);
+    const one = r.back.length === 1;
+    const done = r.back.length ? `Put back ${one ? placeName(r.back[0][0]) : `${count(r.back.length)} items`}.${seen ? "" : ` Scan again to see ${one ? "it" : "them"} in the views.`}` : "Nothing was put back.";
+    toast(`${done}${note}`);
   } catch (err) {
     showError(String(err));
   }
@@ -1717,59 +1933,120 @@ function toastAction(message: string, label: string, run: () => void): void {
   toastTimer = window.setTimeout(() => (t.hidden = true), 12000);
 }
 
+/** How long a hold-to-confirm button must be held. */
+const HOLD_MS = 1500;
 /**
- * Hold-to-confirm: with own files included, the action runs after the button is held for 1.5 s
- * (pointer or keyboard); letting go, leaving the button, a cancelled touch or switching windows
- * stops it. Otherwise it is an ordinary click (a press can still be cancelled by moving off).
+ * Two clicks closer together than this are one double-click, not two decisions (F01, D153). Older
+ * people double-click buttons by habit, so a "click again to confirm" must not accept them.
+ */
+const SECOND_CLICK_MS = 700;
+/** Stops the hold in progress (only one can be held at a time); set while a button is held. */
+let stopHold: (() => void) | null = null;
+window.addEventListener("blur", () => stopHold?.());
+document.addEventListener("visibilitychange", () => stopHold?.());
+
+/**
+ * Hold-to-confirm (D153). A button with the class "hold" runs only after it is held for 1.5 s,
+ * with the mouse, a finger, Enter or Space; letting go early, leaving the button, a cancelled
+ * touch, switching windows or the button being redrawn stops it, and a click or a double-click
+ * does nothing, so a double-click can never confirm. Letting go early says to keep holding.
+ * A screen reader that presses the button for its user (a click that comes from no mouse and no
+ * key) asks again instead: "Press again", which counts only from 0.7 s after the first press.
+ * Without the class (#reviewGo with no own files) the button is an ordinary click.
  */
 function bindHold(button: HTMLButtonElement, run: () => void): void {
-  const holding = (): boolean => button.classList.contains("hold");
-  const stop = (): void => {
-    clearTimeout(holdTimer);
-    holdTimer = 0;
+  const required = (): boolean => button.classList.contains("hold");
+  const label = (): HTMLElement | null => button.querySelector<HTMLElement>(".label");
+  let timer = 0;
+  let startedAt = 0;
+  let keyAt = -1e9; // when Enter or Space last went down or up on this button
+  let askedAt = 0; // screen readers: when "Press again" was asked
+  let hintTimer = 0;
+  let plain = "";
+  const say = (text: string, ms: number): void => {
+    const l = label();
+    if (!l) return;
+    if (!hintTimer) plain = l.textContent ?? "";
+    l.textContent = text;
+    clearTimeout(hintTimer);
+    hintTimer = window.setTimeout(() => {
+      hintTimer = 0;
+      askedAt = 0;
+      if (l.isConnected) l.textContent = plain;
+    }, ms);
+  };
+  const stop = (early = false): void => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = 0;
     button.classList.remove("holding");
+    if (stopHold === halt) stopHold = null;
+    if (early && performance.now() - startedAt < HOLD_MS) say("Keep holding until the bar is full", 2500);
   };
+  const halt = (): void => stop(false);
   const start = (): void => {
-    if (button.disabled || holdTimer || !holding()) return;
+    if (button.disabled || timer || !required()) return;
+    stopHold?.();
+    startedAt = performance.now();
     button.classList.add("holding");
-    holdTimer = window.setTimeout(() => {
-      stop();
-      if (!button.disabled) run();
-    }, 1500);
+    stopHold = halt;
+    timer = window.setTimeout(() => {
+      stop(false);
+      // A button that was redrawn or switched off meanwhile does nothing.
+      if (button.isConnected && !button.disabled && required()) run();
+    }, HOLD_MS);
   };
-  button.addEventListener("click", () => {
-    if (!holding() && !button.disabled) run();
+  button.addEventListener("click", (e) => {
+    if (button.disabled) return;
+    if (!required()) {
+      run();
+      return;
+    }
+    // Mouse, touch and pen clicks (detail 1, 2, ...) never confirm: only holding does. A click
+    // with detail 0 right after Enter or Space is that key's own click, already handled.
+    if (e.detail !== 0 || performance.now() - keyAt < 250) return;
+    const now = performance.now();
+    if (askedAt && now - askedAt >= SECOND_CLICK_MS) {
+      askedAt = 0;
+      clearTimeout(hintTimer);
+      hintTimer = 0;
+      const l = label();
+      if (l) l.textContent = plain;
+      run();
+    } else if (!askedAt) {
+      say("Press again to confirm. It cannot be undone.", 10000);
+      askedAt = now;
+    }
   });
-  button.addEventListener("pointerdown", start);
-  for (const ev of ["pointerup", "pointerleave", "pointercancel", "lostpointercapture", "blur"]) button.addEventListener(ev, stop);
-  window.addEventListener("blur", stop);
-  document.addEventListener("visibilitychange", stop);
+  button.addEventListener("pointerdown", (e) => {
+    if (e.button === 0) start();
+  });
+  button.addEventListener("pointerup", () => stop(true));
+  for (const ev of ["pointerleave", "pointercancel", "lostpointercapture", "blur"]) button.addEventListener(ev, halt);
+  // A long press on a touch screen opens no menu while holding.
+  button.addEventListener("contextmenu", (e) => {
+    if (required()) e.preventDefault();
+  });
   button.addEventListener("keydown", (e) => {
-    if (!holding() || (e.key !== "Enter" && e.key !== " ")) return;
+    if (!required() || (e.key !== "Enter" && e.key !== " ")) return;
     e.preventDefault();
+    keyAt = performance.now();
     if (!e.repeat) start();
   });
   button.addEventListener("keyup", (e) => {
-    if (e.key === "Enter" || e.key === " ") stop();
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (required()) e.preventDefault();
+    keyAt = performance.now();
+    stop(true);
   });
 }
 
-let removedArmed = "";
-let removedArmTimer = 0;
-
-/** "Empty now" asks twice; the second click must come within 5 seconds. */
-function armEmpty(id: string): void {
-  removedArmed = id;
-  clearTimeout(removedArmTimer);
-  removedArmTimer = window.setTimeout(() => {
-    removedArmed = "";
-    if (state.tab === "removed") void renderRemoved();
-  }, 5000);
-}
-
-function disarmEmpty(): void {
-  removedArmed = "";
-  clearTimeout(removedArmTimer);
+/** A hold-to-confirm button (see `bindHold`) with its filling bar. */
+function holdButton(text: string, run: () => void, cls = ""): HTMLButtonElement {
+  const b = h("button", { class: `holdbtn hold ${cls}`.trim(), title: "Press and hold for 1.5 seconds" },
+    h("span", { class: "fill", attrs: { "aria-hidden": "true" } }), h("span", { class: "label" }, text)) as HTMLButtonElement;
+  bindHold(b, run);
+  return b;
 }
 
 /** Bytes still held in a cleanup. */
@@ -1777,14 +2054,19 @@ function heldBytes(c: CleanupInfo): number {
   return c.items.filter((i) => i.state === "held").reduce((a, i) => a + i.bytes, 0);
 }
 
+/** How many days this removal is kept: as long as the person was told, or longer (D159). */
+function daysKept(c: CleanupInfo): number {
+  return keptDays(c.keep_days, settings.retention);
+}
+
 /** Cleanups (with something held) that will be deleted for good within `days` days. */
 function endingSoon(list: CleanupInfo[], days: number): CleanupInfo[] {
-  return list.filter((c) => c.created > 0 && heldBytes(c) > 0 && daysLeft(c.created, settings.retention) <= days);
+  return list.filter((c) => c.created > 0 && !c.never_expires && heldBytes(c) > 0 && daysLeft(c.created, daysKept(c)) <= days);
 }
 
 /** "Today, 5:11 AM", "Yesterday, 8:38 PM", "Mon, 5:11 AM" (this week) or "16 Nov 2026". */
 function friendlyWhen(secs: number): string {
-  if (secs <= 0) return "Date unknown";
+  if (secs <= 0) return "—";
   const d = new Date(secs * 1000);
   const now = new Date();
   const time = d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
@@ -1796,14 +2078,25 @@ function friendlyWhen(secs: number): string {
   return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-/** The day a cleanup is deleted for good, as "16 Dec". */
+/** The day a cleanup is deleted for good, and how far off that is: "16 Dec (in 12 days)". */
 function deleteDay(c: CleanupInfo): string {
-  return new Date((c.created + settings.retention * 86_400) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const day = new Date((c.created + daysKept(c) * 86_400) * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const left = daysLeft(c.created, daysKept(c));
+  return left > 0 ? `${day} (in ${counted(left, "day")})` : `${day} (its time is over)`;
+}
+
+/** What a "delete for good" button would delete, by name: the five biggest, and how many more (F04). */
+function goesLine(items: { original: string; bytes: number }[]): HTMLElement {
+  const { names, more } = biggestNames(items);
+  const p = h("p", { class: "quiet rm-goes" }, "Delete for good would delete: ");
+  names.forEach((n, k) => p.append(k === 0 ? "" : k === names.length - 1 && !more ? " and " : ", ", h("b", {}, n)));
+  p.append(more ? ` and ${count(more)} more.` : ".");
+  return p;
 }
 
 /** "packages, caches and webCaches" (at most three names). */
 function itemNames(c: CleanupInfo): string {
-  const names = c.items.map((i) => i.original.split(/[\\/]/).pop() ?? i.original);
+  const names = c.items.map((i) => placeName(i.original));
   if (names.length === 1) return names[0];
   if (names.length <= 3) return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `${names.slice(0, 2).join(", ")} and ${count(names.length - 2)} more`;
@@ -1820,24 +2113,28 @@ function busyWhile(id: string, doing: string, run: () => Promise<void>): void {
   void run().finally(() => {
     removedBusy.delete(id);
     void renderRemoved();
+    spaceChanged();
   });
 }
 
-/** A two-click "delete for good" button (the second click within 5 seconds). */
+/**
+ * A "delete for good" button: it deletes only after it is held for 1.5 seconds, so no click or
+ * double-click can delete (F01, D153).
+ */
 function emptyButton(id: string, label: string, run: () => Promise<void>): HTMLElement {
-  const armed = removedArmed === id;
-  const b = h("button", { class: armed ? "danger" : "", onclick: () => {
-    if (removedBusy.size) return;
-    if (!armed) {
-      armEmpty(id);
-      void renderRemoved();
-      return;
-    }
-    disarmEmpty();
-    busyWhile(id, "Deleting for good…", run);
-  } }, armed ? "Click again: this cannot be undone" : label);
-  if (removedBusy.size) b.setAttribute("disabled", "");
+  const b = holdButton(`Hold to delete for good (${label})`, () => {
+    if (!removedBusy.size) busyWhile(id, "Deleting for good…", run);
+  }, "rm-delete");
+  if (removedBusy.size) b.disabled = true;
   return b;
+}
+
+/** Say what deleting for good did. What could not be deleted is never passed over: that message
+ * stays until it is closed. `why`: the error, when a removal could not be deleted at all. */
+function sayDeleted(held: number, freed: number, why = ""): void {
+  if (why && !freed) showError(why);
+  else if (freed < held) showError(deletedText(held, freed));
+  else toast(deletedText(held, freed));
 }
 
 /** "Deleting for good… / Putting back…" with a spinner. */
@@ -1845,22 +2142,29 @@ function busyLine(doing: string): HTMLElement {
   return h("p", { class: "rm-busy", attrs: { role: "status" } }, h("span", { class: "spinner small" }), doing, h("span", { class: "quiet" }, " Big folders can take a minute; you can keep using Rhizome."));
 }
 
+/** Which drawing of the Removed list is the latest: reading takes a moment, and an older one that
+ * finishes late must not add itself below the newer one. */
+let removedTurn = 0;
+
 async function renderRemoved(): Promise<void> {
   const el = byId("tab-removed");
+  const turn = ++removedTurn;
   let list: CleanupInfo[] = [];
+  let missing: string[] = [];
   try {
-    list = await listCleanups();
+    [list, missing] = await Promise.all([listCleanups(), missingHolding().catch(() => [] as string[])]);
+    if (turn !== removedTurn) return;
   } catch (err) {
+    if (turn !== removedTurn) return;
     clear(el);
     el.append(h("p", { class: "quiet" }, String(err)));
     return;
   }
   clear(el);
   // Removed items on a drive that is not connected are not listed until it is back.
-  const missing = await missingHolding().catch(() => [] as string[]);
   if (missing.length) {
     const drives = missing.map((m) => m.slice(0, 2)).join(", ");
-    el.append(h("p", { class: "warn" }, `Removed items kept on ${drives} are not shown: is that drive connected? They come back here when it is.`));
+    el.append(h("p", { class: "warn" }, `Removed items kept on ${drives} are not shown: Rhizome cannot open that place now. Is the drive connected? If you once ran Rhizome as administrator, run it that way again to see them.`));
   }
   noteRemoved(list);
   const waiting = list.filter((c) => heldBytes(c) > 0 || c.items.some((i) => i.state === "held"));
@@ -1876,23 +2180,26 @@ async function renderRemoved(): Promise<void> {
     return;
   }
   if (waiting.length) {
-    const first = waiting.filter((c) => c.created > 0).sort((a, b) => a.created - b.created)[0];
+    const due = (c: CleanupInfo): number => c.created + daysKept(c) * 86_400;
+    const first = waiting.filter((c) => c.created > 0 && !c.never_expires).sort((a, b) => due(a) - due(b))[0];
     head.append(h("div", { class: "rm-big" }, h("b", {}, human(total)), h("span", {}, " can still be put back")),
       h("p", { class: "quiet" }, first
-        ? `It still takes space on your drive until it is deleted for good: the first on ${deleteDay(first)} (in ${count(daysLeft(first.created, settings.retention))} days). Delete it now to free the space today.`
+        ? `It still takes space on your drive until it is deleted for good: ${waiting.length > 1 ? "the first on" : "on"} ${deleteDay(first)}. Delete it now to free the space today.`
         : "It still takes space on your drive until you delete it for good."),
+      waiting.length < 2 ? "" : goesLine(waiting.flatMap((c) => c.items.filter((i) => i.state === "held"))),
       waiting.length < 2 ? "" : h("div", { class: "rm-actions" },
-        emptyButton("__all", `Delete all for good (${human(total)})`, async () => {
+        emptyButton("__all", `all, ${human(total)}`, async () => {
           let freed = 0;
+          let why = "";
           for (const c of waiting) {
             try {
               freed += await emptyCleanup(c.id);
               removedNodes.delete(c.id);
             } catch (err) {
-              showError(String(err));
+              why = String(err);
             }
           }
-          toast(`Deleted for good: ${human(freed)} freed.`);
+          sayDeleted(total, freed, why);
         })));
     const all = removedBusy.get("__all");
     if (all) head.append(busyLine(all));
@@ -1909,13 +2216,13 @@ async function renderRemoved(): Promise<void> {
   for (const c of waiting) {
     const held = c.items.filter((i) => i.state === "held");
     const sec = h("section", { class: "rm-cleanup" },
-      h("header", {}, h("b", {}, `Removed ${friendlyWhen(c.created).replace(/^(Today|Yesterday)/, (m) => m.toLowerCase())}`),
-        h("span", { class: "quiet" }, c.created > 0 ? `Deleted for good on ${deleteDay(c)} · in ${count(daysLeft(c.created, settings.retention))} days` : "Kept until you delete it (its date was lost)")));
+      h("header", {}, h("b", {}, c.created > 0 ? `Removed ${friendlyWhen(c.created).replace(/^(Today|Yesterday)/, (m) => m.toLowerCase())}` : "Removed earlier"),
+        h("span", { class: "quiet" }, c.never_expires ? "Kept until you delete it: Rhizome cannot put all of it back by itself. Put back says what to do by hand." : c.created > 0 ? `Kept ${counted(daysKept(c), "day")}. Deleted for good on ${deleteDay(c)}.` : "Kept until you delete it (its date was lost)")));
     const ul = h("ul", { class: "rm-items" });
     const SHOWN = 200;
     for (const it of c.items.slice(0, SHOWN)) {
-      const name = it.original.split(/[\\/]/).pop() ?? it.original;
-      const state = it.state === "held" ? "" : it.state === "restored" ? `Put back${it.to && it.to !== it.original ? ` as ${it.to}` : ""}` : "Deleted for good";
+      const name = placeName(it.original);
+      const state = it.state === "held" ? "" : it.state === "restored" ? (it.to && it.to !== it.original ? `Done: it is back as ${it.to}` : "Done: it is back in its place") : "Deleted for good";
       ul.append(h("li", { class: `rm-${it.state}` },
         h("div", { class: "rm-what" }, h("b", { title: it.original }, name), h("span", { class: "path", title: it.original }, it.original)),
         h("span", { class: "rm-size" }, human(it.bytes)),
@@ -1926,13 +2233,14 @@ async function renderRemoved(): Promise<void> {
     const bytes = held.reduce((a, i) => a + i.bytes, 0);
     const doing = removedBusy.get(c.id);
     if (doing) sec.append(busyLine(doing));
+    sec.append(goesLine(held));
     sec.append(h("div", { class: "rm-actions" },
       held.length > 1 ? h("button", { attrs: removedBusy.size ? { disabled: "" } : {}, onclick: () => busyWhile(c.id, `Putting back ${count(held.length)} items…`, () => undoCleanup(c.id)) }, `Put all ${count(held.length)} back`) : null,
-      emptyButton(c.id, `Delete for good (${human(bytes)})`, async () => {
+      emptyButton(c.id, human(bytes), async () => {
         try {
           const b = await emptyCleanup(c.id);
           removedNodes.delete(c.id);
-          toast(`Deleted for good: ${human(b)} freed.`);
+          sayDeleted(bytes, b);
         } catch (err) {
           showError(String(err));
         }
@@ -1948,14 +2256,14 @@ async function renderRemoved(): Promise<void> {
     for (const c of done) {
       const restored = c.items.every((i) => i.state === "restored");
       const bytes = c.items.reduce((a, i) => a + i.bytes, 0);
-      ul.append(h("li", {}, h("span", { class: "rm-when" }, friendlyWhen(c.created)),
+      ul.append(h("li", {}, h("span", { class: "rm-when", title: c.created > 0 ? "" : "The date was lost" }, friendlyWhen(c.created)),
         h("span", { class: "rm-names", title: c.items.map((i) => i.original).join("\n") }, itemNames(c)),
         h("span", { class: "quiet" }, `${human(bytes)} · ${restored ? "put back" : "deleted for good"}`)));
     }
     hist.append(ul);
     el.append(hist);
   }
-  el.append(h("p", { class: "quiet rm-foot" }, `Removed things wait ${settings.retention} days before they are deleted for good (change it in Settings).`));
+  el.append(h("p", { class: "quiet rm-foot" }, `What you remove from now on is kept ${count(settings.retention)} days, then deleted for good (change it in Settings).`));
 }
 
 function bindRemoving(): void {
@@ -1966,11 +2274,29 @@ function bindRemoving(): void {
     renderSide();
   });
   byId("pickReview").addEventListener("click", openReview);
-  const close = (): void => byId<HTMLDialogElement>("review").close();
+  const close = (): void => {
+    if (!reviewBusy) byId<HTMLDialogElement>("review").close();
+  };
+  byId("review").addEventListener("cancel", (e) => {
+    if (reviewBusy) e.preventDefault();
+  });
+  // A second Escape would close the window even so; stopping the key itself does not.
+  document.addEventListener("keydown", (e) => {
+    if (reviewBusy && e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
   byId("reviewClose").addEventListener("click", close);
   byId("reviewCancel").addEventListener("click", close);
   byId("ownOk").addEventListener("change", updateReviewButton);
+  document.querySelectorAll<HTMLInputElement>('input[name="rvWhen"]').forEach((r) => r.addEventListener("change", updateReviewButton));
   bindHold(byId<HTMLButtonElement>("reviewGo"), () => void doRemove());
+  bindHold(byId<HTMLButtonElement>("expireGo"), () => {
+    const go = expireRun;
+    expireRun = null;
+    go?.();
+  });
 }
 
 /** Find out whether removing is available, and empty old cleanups. */
@@ -1984,7 +2310,7 @@ async function setupCleaning(): Promise<void> {
       for (let i = 1; i < t.n && node < 0; i++) if (t.path(i).toLowerCase() === path.toLowerCase()) node = i;
       if (node < 0) return null;
       const e = eligibility(t, node);
-      return { group: e.group, why: e.why, bytes: t.agg[node], isDir: t.kind[node] === KIND.dir };
+      return { group: e.group, why: e.why, bytes: going(t, node).bytes, isDir: t.kind[node] === KIND.dir };
     });
   }
   try {
@@ -2004,37 +2330,77 @@ async function setupCleaning(): Promise<void> {
   }
 }
 
+/** What holding "Delete for good" in the start-up question does (set when it is asked). */
+let expireRun: (() => void) | null = null;
+
 /** Above this, or with more than one cleanup at once (a clock that jumped?), ask first. */
 const ASK_ABOVE_BYTES = 50 * 1e9;
 
+/** When Rhizome was last open (Unix seconds), as this computer's clock said then. */
+const LAST_OPEN = "dc-last-open";
+function lastOpen(): number | null {
+  try {
+    return Number(localStorage.getItem(LAST_OPEN)) || null;
+  } catch {
+    return null; // storage may be unavailable: not known, so the question is asked
+  }
+}
+function noteOpen(): void {
+  try {
+    localStorage.setItem(LAST_OPEN, String(Math.floor(Date.now() / 1000)));
+  } catch {
+    /* ignore */
+  }
+}
+
 /**
- * When DiskCleaner opens: delete for good what was removed more than the retention time ago.
- * One small cleanup goes quietly (with a note); several at once, or a lot of space, is asked
- * first. Cleanups ending within 3 days get a reminder.
+ * When Rhizome opens: delete for good what has been kept for its full time. One small cleanup
+ * goes quietly (with a note). Several at once, a lot of space, or a clock that may be wrong
+ * (`askFirst`: not open for a week, or the time went backwards) is asked first. While the clock
+ * is in doubt and something is still kept, today is not noted as "last open", so the question
+ * cannot be skipped by opening Rhizome twice. Cleanups ending within 3 days get a reminder.
  */
 async function emptyOld(): Promise<void> {
   const days = settings.retention;
+  const last = lastOpen();
+  const doubt = askFirst(last, Date.now() / 1000);
   const old = await expiredCleanups(days);
+  const list = await listCleanups();
   const bytes = old.reduce((a, c) => a + c.bytes, 0);
   const run = async (): Promise<void> => {
     const result = await emptyExpired(days, old.map((c) => c.id));
-    const done = result.emptied.reduce((a, [, b]) => a + b, 0);
-    if (result.emptied.length) toast(`Deleted for good ${human(done)} removed more than ${days} days ago.`);
+    noteOpen();
+    const freed = result.emptied.reduce((a, [, b]) => a + b, 0);
+    const held = old.filter((c) => result.emptied.some(([id]) => id === c.id)).reduce((a, c) => a + c.bytes, 0);
     // Never silent: what could not be deleted stays in the Removed tab, and the person is told.
-    if (result.failed.length) showError(`${count(result.failed.length)} old removal${result.failed.length === 1 ? "" : "s"} could not be deleted for good and ${result.failed.length === 1 ? "is" : "are"} still kept: ${result.failed[0][1]}`);
+    const n = result.failed.length;
+    const problems = [
+      freed < held ? deletedText(held, freed) : "",
+      n ? `${counted(n, "old removal")} could not be deleted for good and ${n === 1 ? "is" : "are"} still in the Removed tab: ${result.failed[0][1]}` : "",
+    ].filter(Boolean);
+    if (problems.length) showError(problems.join(" "));
+    if (result.emptied.length && freed >= held) toast(`${deletedText(held, freed)} The time to put it back was over.`);
+    spaceChanged();
     if (state.tab === "removed") void renderRemoved();
   };
-  if (old.length === 1 && bytes <= ASK_ABOVE_BYTES) await run();
+  if (old.length === 1 && bytes <= ASK_ABOVE_BYTES && !doubt) await run();
   else if (old.length) {
     const dlg = byId<HTMLDialogElement>("expire");
-    byId("expireText").textContent = `${count(old.length)} earlier removal${old.length === 1 ? " is" : "s are"} older than ${days} days: ${human(bytes)} in all, first removed on ${new Date(Math.min(...old.map((c) => c.created)) * 1000).toLocaleDateString()}. Delete ${old.length === 1 ? "it" : "them"} for good now? If the date looks wrong, check your computer's clock and choose Not now. You can restore anything you need from the Removed tab first.`;
-    byId("expireGo").onclick = () => { dlg.close(); void run().catch((e) => showError(String(e))); };
-    byId("expireLater").onclick = () => dlg.close();
+    const day = (secs: number): string => new Date(secs * 1000).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+    const one = old.length === 1;
+    const text = byId("expireText");
+    clear(text);
+    text.append(`${counted(old.length, "earlier removal")} (${human(bytes)}) ${one ? "has" : "have"} been kept for ${one ? "its" : "their"} full time. ${one ? "It" : "The first"} was removed on ${day(Math.min(...old.map((c) => c.created)))}. Delete ${one ? "it" : "them"} for good now?`,
+      h("br"), h("br"), ...goesLine(list.filter((c) => old.some((o) => o.id === c.id)).flatMap((c) => c.items.filter((i) => i.state === "held"))).childNodes,
+      h("br"), h("br"), `This computer's clock says today is ${day(Date.now() / 1000)}.${doubt && last ? ` Rhizome was last open on ${day(last)}.` : ""} If that looks wrong, choose Not now and set the clock first. Until you delete them, you can put things back from the Removed tab.`);
+    expireRun = () => { dlg.close(); void run().catch((e) => showError(String(e))); };
+    byId("expireLater").onclick = () => { expireRun = null; dlg.close(); };
     dlg.showModal();
     return;
   }
-  const soon = endingSoon(await listCleanups(), 3);
-  if (soon.length) toast(`${human(soon.reduce((a, c) => a + heldBytes(c), 0))} of removed items will be deleted for good within 3 days. Restore anything you need from the Removed tab.`);
+  if (!doubt || !list.some((c) => c.items.some((i) => i.state === "held"))) noteOpen();
+  const soon = endingSoon(await listCleanups(), 3); // read again: some may just have been deleted
+  if (soon.length) toast(`${human(soon.reduce((a, c) => a + heldBytes(c), 0))} of removed items will be deleted for good within 3 days. Put back anything you need from the Removed tab.`);
 }
 
 // ---------- AI assistant (desktop app only) ----------
@@ -2141,7 +2507,7 @@ async function saveCurrentScan(): Promise<void> {
 }
 
 function setTab(t: Tab): void {
-  if (t !== state.tab) disarmEmpty();
+  if (t !== state.tab) stopHold?.();
   state.tab = t;
   document.querySelectorAll<HTMLButtonElement>(".tabs button").forEach((b) => {
     const on = b.dataset.tab === t;
@@ -2365,6 +2731,14 @@ function autoQuality(): void {
 
 // ---------- settings dialog ----------
 
+/** Mark the chosen button of a group, for the eye and for screen readers. */
+function pressed(selector: string, chosen: (b: HTMLButtonElement) => boolean): void {
+  document.querySelectorAll<HTMLButtonElement>(selector).forEach((b) => {
+    b.classList.toggle("on", chosen(b));
+    b.setAttribute("aria-pressed", String(chosen(b)));
+  });
+}
+
 function renderSettings(): void {
   const styles = byId("styles");
   clear(styles);
@@ -2378,22 +2752,18 @@ function renderSettings(): void {
       applyLook();
     } }, sw, h("span", {}, h("b", {}, st.name), h("span", { class: "s" }, st.summary))));
   }
-  document.querySelectorAll<HTMLButtonElement>("#themes button").forEach((b) => b.classList.toggle("on", b.dataset.theme === settings.theme));
+  pressed("#themes button", (b) => b.dataset.theme === settings.theme);
   byId<HTMLInputElement>("lastUsed").checked = settings.lastUsed;
   byId<HTMLInputElement>("keepReport").checked = settings.keepReport;
-  document.querySelectorAll<HTMLButtonElement>("#retention button").forEach((b) => b.classList.toggle("on", Number(b.dataset.days) === settings.retention));
+  pressed("#retention button", (b) => Number(b.dataset.days) === settings.retention);
   void renderAi();
-  document.querySelectorAll<HTMLButtonElement>("#units button").forEach((b) => {
-    const on = b.dataset.units === settings.units;
-    b.classList.toggle("on", on);
-    b.setAttribute("aria-pressed", String(on));
-  });
+  pressed("#units button", (b) => b.dataset.units === settings.units);
   byId("unitsNote").textContent = `Example: 10,000,000,000 bytes is ${human(1e10)}.`;
   const presets = byId("presets");
   clear(presets);
   const cur = matchPreset(settings.quality);
   for (const id of ["low", "medium", "high", "ultra"] as const) {
-    presets.append(h("button", { class: cur === id ? "on" : "", attrs: { type: "button" }, onclick: () => {
+    presets.append(h("button", { class: cur === id ? "on" : "", attrs: { type: "button", "aria-pressed": String(cur === id) }, onclick: () => {
       settings.quality = { ...PRESETS[id] };
       settings.chosen = true;
       applyQuality();
@@ -2481,7 +2851,9 @@ function bindSettings(): void {
     settings.chosen = true;
     applyQuality();
   });
+  byId("retention").after(h("p", { class: "quiet" }, "A shorter time is only for what you remove from now on. What you already removed is kept as long as you were told."));
   let retentionArmed = 0;
+  let retentionArmedAt = 0;
   document.querySelectorAll<HTMLButtonElement>("#retention button").forEach((b) => b.addEventListener("click", () => {
     const days = Number(b.dataset.days) || 30;
     const note = byId("retentionNote");
@@ -2493,16 +2865,26 @@ function bindSettings(): void {
       renderSettings();
       if (state.tab === "removed") void renderRemoved();
     };
-    if (days >= settings.retention || retentionArmed === days) return apply();
-    // Fewer days: say what that deletes for good the next time DiskCleaner opens, and ask again.
+    // The second click confirms only from 0.7 s after the warning appeared: a double-click is
+    // one click, and fewer days deletes earlier removals for good (F01, D153).
+    if (days >= settings.retention) return apply();
+    if (retentionArmed === days) {
+      if (performance.now() - retentionArmedAt >= SECOND_CLICK_MS) apply();
+      return;
+    }
+    // Fewer days: removals keep the time they were promised (D159), but one made by an older
+    // version has none. Say what is deleted for good the next time Rhizome opens, and ask again.
     void listCleanups().then((list) => {
-      const now = Date.now() / 1000;
-      const hit = list.filter((c) => c.created > 0 && heldBytes(c) > 0 && c.created <= now - days * 86_400);
+      // Only what this change makes due: a removal whose time is already over goes either way.
+      const due = (c: CleanupInfo, setting: number): boolean => daysLeft(c.created, keptDays(c.keep_days, setting)) === 0;
+      const hit = list.filter((c) => c.created > 0 && heldBytes(c) > 0 && due(c, days) && !due(c, settings.retention));
       if (!hit.length) return apply();
       retentionArmed = days;
+      retentionArmedAt = performance.now();
       note.textContent = `With ${days} days, ${count(hit.length)} earlier removal${hit.length === 1 ? "" : "s"} (${human(hit.reduce((a, c) => a + heldBytes(c), 0))}) will be deleted for good the next time Rhizome opens. Click ${days} days again to confirm.`;
       note.hidden = false;
-    }).catch(apply);
+      // What was removed could not be read: keep the longer time rather than lower it unseen.
+    }).catch((e) => showError(String(e)));
   }));
   byId<HTMLInputElement>("lastUsed").addEventListener("change", (e) => {
     settings.lastUsed = (e.target as HTMLInputElement).checked;
@@ -2667,7 +3049,7 @@ function bind(): void {
   document.querySelectorAll<HTMLButtonElement>("#controls .seg button").forEach((b) =>
     b.addEventListener("click", () => {
       view.setMode((b.dataset.mode ?? "risk") as ColorMode);
-      document.querySelectorAll("#controls .seg button").forEach((x) => x.classList.toggle("on", x === b));
+      pressed("#controls .seg button", (x) => x === b);
       key();
       if (state.selected) renderDrawer();
       renderFlat();

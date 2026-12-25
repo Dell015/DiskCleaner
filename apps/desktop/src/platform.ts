@@ -5,6 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { ask, open, save } from "@tauri-apps/plugin-dialog";
 import type { LiveEvent } from "./live";
 import type { DupEvent } from "./core/dupes";
+import { keptDays } from "./core/cleanup";
 
 export function isDesktop(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -109,14 +110,27 @@ export interface CleanupItem {
   state: "held" | "restored" | "emptied";
   to?: string;
 }
-export interface CleanupInfo { id: string; created: number; items: CleanupItem[] }
+/** One removal. `keep_days`: how long the person was told it is kept; null (an older removal): use
+ * the setting (`keptDays` in core/cleanup.ts). */
+export interface CleanupInfo { id: string; created: number; keep_days: number | null; /** Never deleted automatically: something in it cannot be put back by Rhizome itself (D163). */ never_expires?: boolean; items: CleanupItem[] }
 export interface RestoreResult { back: [string, string][]; problems: { path: string; why: string }[] }
 
 /** A pretend engine for the browser: nothing on a disk, everything in memory. */
 class Pretend {
   cleanups: CleanupInfo[] = [];
-  remove(picks: PickRequest[], verdict: (path: string) => { group: string; why: string; bytes: number; isDir: boolean } | null): Removal {
-    const id = `${Math.floor(Date.now() / 1000)}-sim`;
+  /** Bytes deleted for good so far (the browser demo's stand-in drive gets them back as free). */
+  deleted = 0;
+  /** Paths a pretend program is using: they cannot be deleted for good. */
+  inUse = new Set<string>();
+  /** How long each removal and each delete takes, in milliseconds. */
+  wait = 0;
+  pause(): Promise<void> {
+    return this.wait ? new Promise((done) => setTimeout(done, this.wait)) : Promise.resolve();
+  }
+  private made = 0;
+  remove(picks: PickRequest[], verdict: (path: string) => { group: string; why: string; bytes: number; isDir: boolean } | null, keepDays: number): Removal {
+    // Unique like the real engine's (two removals in the same second are two cleanups).
+    const id = `${Math.floor(Date.now() / 1000)}-sim-${++this.made}`;
     const out: Removal = { id: "", held: [], skipped: [] };
     const items: CleanupItem[] = [];
     for (const p of picks) {
@@ -125,13 +139,13 @@ class Pretend {
       const v = found && p.leftBehindOf ? { ...found, group: "probably_safe", why: `Left behind by ${p.leftBehindOf}` } : found;
       if (!v) { out.skipped.push([p.path, "it is not in the scan"]); continue; }
       if (v.group === "never") { out.skipped.push([p.path, v.why]); continue; }
-      if (v.group === "probably_safe" && !p.checked) { out.skipped.push([p.path, "it is Probably safe and was not ticked as checked"]); continue; }
+      if (v.group === "probably_safe" && !p.checked) { out.skipped.push([p.path, "it is a Look first item and was not ticked as checked"]); continue; }
       if (v.group === "your_call" && !p.understood) { out.skipped.push([p.path, "removing your own files was not confirmed"]); continue; }
       out.held.push([p.path, v.bytes]);
       items.push({ root: "(pretend)", n: items.length + 1, original: p.path, held: `(pretend)\\${p.path}`, is_dir: v.isDir, bytes: v.bytes, files: 1, group: v.group, title: v.why, reason: "", state: "held" });
     }
     if (items.length) {
-      this.cleanups.unshift({ id, created: Date.now() / 1000, items });
+      this.cleanups.unshift({ id, created: Date.now() / 1000, keep_days: keepDays, items });
       out.id = id;
     }
     return out;
@@ -146,20 +160,45 @@ export function usePretendCleaning(verdict: (path: string) => { group: string; w
   pretendVerdict = verdict;
 }
 
+/** The size and free space of the drive whose root is `root` (C:\\), read now (D155). Desktop
+ * app only; null elsewhere or when Windows cannot say. */
+export async function driveSpace(root: string): Promise<{ total: number; free: number } | null> {
+  if (!isDesktop()) return null;
+  return invoke<{ total: number; free: number } | null>("drive_space", { path: root });
+}
+
+/** Browser checks: a pretend program uses these removed items (their original paths). */
+export function pretendInUse(paths: string[]): void {
+  if (pretend) pretend.inUse = new Set(paths);
+}
+
+/** Browser checks: the pretend engine takes `ms` for each step, so the page can be used meanwhile. */
+export function pretendSlow(ms: number): void {
+  if (pretend) pretend.wait = ms;
+}
+
+/** Browser checks: bytes the pretend engine has deleted for good (0 without it). */
+export function pretendDeleted(): number {
+  return pretend?.deleted ?? 0;
+}
+
 export async function cleaningAvailable(): Promise<boolean> {
   if (pretend) return true;
   if (!isDesktop()) return false;
   return invoke<boolean>("cleaning_available");
 }
 
-export async function removeItems(picks: PickRequest[], onProgress: (done: number, total: number) => void): Promise<Removal> {
+/** Remove what was picked. `keepDays` is how long the person is told it is kept; it is recorded
+ * with the removal, so a shorter setting later does not cut it short. */
+export async function removeItems(picks: PickRequest[], onProgress: (done: number, total: number) => void, keepDays: number): Promise<Removal> {
   if (pretend && pretendVerdict) {
     onProgress(picks.length, picks.length);
-    return pretend.remove(picks, pretendVerdict);
+    await pretend.pause();
+    return pretend.remove(picks, pretendVerdict, keepDays);
   }
   const channel = new Channel<[number, number]>();
   channel.onmessage = ([d, t]) => onProgress(d, t);
-  return invoke<Removal>("remove_items", { picks, onProgress: channel });
+  return invoke<Removal>("remove_items", { picks, keepDays, onProgress: channel });
 }
 
 export async function listCleanups(): Promise<CleanupInfo[]> {
@@ -182,12 +221,21 @@ export async function restoreItems(id: string, only: [string, number][] | null):
   return invoke<RestoreResult>("restore_items", { id, only });
 }
 
+/** Delete a removal for good. Returns the bytes freed, which can be fewer than were held: what
+ * could not be deleted (in use) stays held. Fails when nothing could be deleted. */
 export async function emptyCleanup(id: string): Promise<number> {
   if (pretend) {
+    await pretend.pause();
     let bytes = 0;
+    let stuck = false;
     for (const it of pretend.cleanups.find((x) => x.id === id)?.items ?? []) {
-      if (it.state === "held") { bytes += it.bytes; it.state = "emptied"; }
+      if (it.state !== "held") continue;
+      if (pretend.inUse.has(it.original)) { stuck = true; continue; }
+      bytes += it.bytes;
+      it.state = "emptied";
     }
+    if (stuck && !bytes) throw new Error("some held items could not be deleted: it is in use by a program");
+    pretend.deleted += bytes;
     return bytes;
   }
   return invoke<number>("empty_cleanup", { id });
@@ -202,11 +250,13 @@ export async function appIcons(locations: string[]): Promise<(string | null)[]> 
 /** A cleanup whose retention time is over (nothing is deleted by asking). */
 export interface ExpiredInfo { id: string; created: number; bytes: number }
 
+/** The removals whose time is over. `days` is the setting; one that was promised longer than that
+ * is not among them until its own time is over. */
 export async function expiredCleanups(days: number): Promise<ExpiredInfo[]> {
   if (pretend) {
-    const limit = Date.now() / 1000 - days * 86_400;
+    const now = Date.now() / 1000;
     return pretend.cleanups
-      .filter((c) => c.created > 0 && c.created <= limit && c.items.some((i) => i.state === "held"))
+      .filter((c) => c.created > 0 && c.created <= now - keptDays(c.keep_days, days) * 86_400 && c.items.some((i) => i.state === "held"))
       .map((c) => ({ id: c.id, created: c.created, bytes: c.items.filter((i) => i.state === "held").reduce((a, i) => a + i.bytes, 0) }));
   }
   return invoke<ExpiredInfo[]>("expired_cleanups", { days });
@@ -215,7 +265,7 @@ export async function expiredCleanups(days: number): Promise<ExpiredInfo[]> {
 /** What emptying old cleanups did: emptied (id, bytes freed) and failed (id, why). */
 export interface EmptiedInfo { emptied: [string, number][]; failed: [string, string][] }
 
-/** Empty the cleanups `ids`, each only if it is still older than `days`. */
+/** Empty the cleanups `ids`, each only if its time is still over (see `expiredCleanups`). */
 export async function emptyExpired(days: number, ids: string[]): Promise<EmptiedInfo> {
   if (pretend) {
     const old = new Set((await expiredCleanups(days)).map((c) => c.id));

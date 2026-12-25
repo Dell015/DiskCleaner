@@ -13,6 +13,7 @@ import { human } from "../core/util";
 import { dimLook, groupLook, lookOf, type ColorMode, type Look } from "./encode";
 import { ForceLayout } from "./layout";
 import { PRESETS, type Quality } from "./quality";
+import { textScale } from "../textsize";
 import { applyCss, mix, paletteOf, rgba, STYLES, type Palette, type Style } from "./style";
 
 /** Radius of the root, in graph units. Bigger means bigger, but softer than area. */
@@ -25,6 +26,10 @@ const GROW_MS = 360;
 const FRESH_MS = 1100;
 const PULSE_MS = 650;
 const LEAVE_MS = 240;
+/** Names on the map, in pixels at the Normal text size (Settings, Text size makes them bigger). */
+const LABEL_PX = 13;
+/** Room each name needs (a square this wide shows about one name). */
+const LABEL_CELL = 110;
 const FONT = "'Atkinson Hyperlegible Next Variable', 'Segoe UI', system-ui, sans-serif";
 
 export interface GraphHandlers {
@@ -98,7 +103,7 @@ export class GraphView {
       zoomToSizeRatioFunction: (r: number) => r,
       autoRescale: true,
       labelFont: FONT,
-      labelSize: 12,
+      labelSize: LABEL_PX * textScale(),
       labelWeight: "600",
       labelColor: { attribute: "labelColor" },
       minCameraRatio: 0.0003,
@@ -124,7 +129,7 @@ export class GraphView {
       ...common,
       labelRenderedSizeThreshold: 3,
       labelDensity: this.quality.labels,
-      labelGridCellSize: 110,
+      labelGridCellSize: LABEL_CELL * textScale(),
       nodeReducer: (key: string, a: Attrs) => this.reduce(key, a, "front"),
       edgeReducer: (key: string, a: Attrs) => this.reduceEdge(key, a, "front"),
     } as never);
@@ -133,6 +138,7 @@ export class GraphView {
     this.bindEvents();
     this.setStyle(this.style, this.dark);
     new ResizeObserver(() => this.sizeFx()).observe(host);
+    window.addEventListener("resize", () => this.sizeLabels());
     this.sizeFx();
   }
 
@@ -144,6 +150,15 @@ export class GraphView {
     this.pal = paletteOf(style, dark);
     applyCss(this.pal, style);
     this.relook();
+  }
+
+  /** The text size changed (textsize.ts): names on the map follow it. */
+  private sizeLabels(): void {
+    const px = LABEL_PX * textScale();
+    if (this.sigma.getSetting("labelSize") === px) return;
+    this.sigma.setSetting("labelSize", px);
+    this.sigma.setSetting("labelGridCellSize", LABEL_CELL * textScale());
+    this.refreshAll();
   }
 
   setQuality(q: Quality): void {
