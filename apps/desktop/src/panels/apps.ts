@@ -111,6 +111,10 @@ export class AppsView {
   private placesOf = new Map<string, string[]>();
   /** The app whose page is open, or -1 for the grid. */
   owner = -1;
+  /** Where the open app page was opened from, for its back button (null: the Library). */
+  private backTo: { label: string; go: () => void } | null = null;
+  /** A page was opened: the next drawing starts at its top. */
+  private fromTop = false;
   /** The file group whose page is open (when no app page is). */
   private group: GroupId | null = null;
   private last: { tree: Tree; version: number; owner: number; group: GroupId | null } | null = null;
@@ -129,7 +133,7 @@ export class AppsView {
       this.owner = -1;
       this.group = null;
     }
-    const keepScroll = this.last && this.last.owner === this.owner && this.last.group === this.group ? this.el.scrollTop : 0;
+    const keepScroll = !this.fromTop && this.last && this.last.owner === this.owner && this.last.group === this.group ? this.el.scrollTop : 0;
     this.last = { tree, version: tree.version, owner: this.owner, group: this.group };
     this.now = now;
     this.closeMenu();
@@ -140,28 +144,32 @@ export class AppsView {
     else page.append(...this.grid(tree));
     this.el.append(page);
     this.el.scrollTop = keepScroll;
+    this.fromTop = false;
   }
 
   /** The Library at one of its sections (all apps, a kind, or your files). */
   setSection(s: Section): void {
     this.section = s;
+    this.backTo = null;
     this.owner = -1;
     this.group = null;
-    this.el.scrollTop = 0;
+    this.fromTop = true;
   }
 
-  /** Open an app's page (or the grid with -1). */
-  openApp(owner: number): void {
+  /** Open an app's page (or the grid with -1). `backTo`: where its back button leads. */
+  openApp(owner: number, backTo: { label: string; go: () => void } | null = null): void {
     this.owner = owner;
+    this.backTo = backTo;
     if (owner >= 0) this.group = null;
-    this.el.scrollTop = 0;
+    this.fromTop = true;
   }
 
-  /** Open a group of your files (or the grid with null). */
-  openGroup(g: GroupId | null): void {
+  /** Open a group of your files (or the grid with null). `backTo`: as for an app. */
+  openGroup(g: GroupId | null, backTo: { label: string; go: () => void } | null = null): void {
     this.owner = -1;
+    this.backTo = backTo;
     this.group = g;
-    this.el.scrollTop = 0;
+    this.fromTop = true;
   }
 
   private cardsMemo: { tree: Tree; version: number; cards: AppCard[] } | null = null;
@@ -378,7 +386,7 @@ export class AppsView {
   private groupPage(tree: Tree, id: GroupId): HTMLElement[] {
     const t = GROUP_TEXT[id];
     const g = yourFiles(tree).find((x) => x.id === id);
-    const back = h("button", { class: "ap-back", onclick: () => { this.openGroup(null); this.redraw(tree); } }, "← Library");
+    const back = this.backButton(tree);
     const head = h("div", { class: "ap-detail-head" },
       h("span", { class: `ap-icon letter big g-${id}`, attrs: { "aria-hidden": "true" } }, kindIcon(id, 20)),
       h("div", { class: "ap-title" }, h("h2", {}, t.title), h("p", { class: "quiet" }, t.about)),
@@ -430,6 +438,12 @@ export class AppsView {
     return out;
   }
 
+  /** Back to where this page was opened from: Free up space, Home, or the Library's grid. */
+  private backButton(tree: Tree): HTMLElement {
+    const to = this.backTo;
+    return h("button", { class: "ap-back", onclick: () => { this.openApp(-1); this.group = null; if (to) to.go(); else this.redraw(tree); } }, `← ${to?.label ?? "Library"}`);
+  }
+
   private detail(tree: Tree, owner: number): HTMLElement[] {
     const o = tree.owners[owner];
     const card = this.cards(tree).find((c) => c.owner === owner) ?? { owner, bytes: 0, places: [], system: false };
@@ -441,7 +455,7 @@ export class AppsView {
       o.installed && `installed ${o.installed}`,
       `last used ${ago(o.last_used, this.now)}`,
     ].filter(Boolean).join(" · ");
-    const back = h("button", { class: "ap-back", onclick: () => { this.openApp(-1); this.redraw(tree); } }, "← Library");
+    const back = this.backButton(tree);
     const head = h("div", { class: "ap-detail-head" },
       this.icon(owner, o.name, true),
       h("div", { class: "ap-title" }, h("h2", {}, o.name), h("p", { class: "quiet" }, facts)),

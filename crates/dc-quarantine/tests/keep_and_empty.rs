@@ -54,12 +54,13 @@ fn world() -> World {
 fn old(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(30 * 86_400))
-        .unwrap();
+    let then = SystemTime::now() - Duration::from_secs(30 * 86_400);
+    let times = std::fs::FileTimes::new().set_modified(then);
+    // Put there 30 days ago too (only Windows lets a test set that).
+    #[cfg(windows)]
+    let times = std::os::windows::fs::FileTimesExt::set_created(times, then);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_times(times).unwrap();
 }
 
 fn item(path: PathBuf) -> Item {

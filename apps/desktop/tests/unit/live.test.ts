@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildTree } from "../../src/core/build";
+import { eligibility } from "../../src/core/cleanup";
 import { makeDemo } from "../../src/core/demo";
 import { checkView, FLAG, KIND } from "../../src/core/format";
 import { LiveTree, type LiveDir, type LiveSummary } from "../../src/live";
@@ -63,6 +64,28 @@ describe("live tree", () => {
     const steam = lt.find(pathOf[data.names.indexOf("Steam")]);
     const inside = lt.tree.firstChild[steam];
     expect(lt.tree.riskOf(inside)).toBe("dont_touch");
+  });
+
+  it("learns at the end which files have a second name, and refuses them from then on", () => {
+    const lt = new LiveTree("C:\\");
+    const file = (name: string) => ({ name, kind: 0, size: 10, mtime: 1_000, flags: 0, cat: -1 });
+    lt.add([
+      { dir: "C:\\", entries: [{ name: "data", kind: 1, size: 0, mtime: 0, flags: 0, cat: -1 }] },
+      { dir: "C:\\data", entries: [{ name: "twins", kind: 1, size: 0, mtime: 0, flags: 0, cat: -1 }, file("single.txt")] },
+      { dir: "C:\\data\\twins", entries: [file("one.txt"), file("two.txt")] },
+    ]);
+    const twins = lt.find("C:\\data\\twins");
+    expect(eligibility(lt.tree, twins).group).toBe("your_call"); // asked while the scan still runs
+    lt.finish({
+      status: "complete", errors: 0, files: 3, dirs: 2, bytes_on_disk: 20, apps_known: true, owners: [], assignments: [], marks: [],
+      uncounted: ["C:\\data\\twins\\two.txt"], linked: ["C:\\data\\twins\\one.txt"],
+    });
+    for (const p of ["", "\\one.txt", "\\two.txt"]) {
+      const e = eligibility(lt.tree, lt.find(`C:\\data\\twins${p}`));
+      expect([e.group, e.why.includes("hard link")], p).toEqual(["never", true]);
+    }
+    expect(eligibility(lt.tree, lt.find("C:\\data\\single.txt")).group).toBe("your_call");
+    expect(lt.tree.agg[0]).toBe(20);
   });
 
   it("skips entries whose folder was never announced", () => {

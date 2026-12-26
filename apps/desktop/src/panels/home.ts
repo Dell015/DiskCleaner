@@ -32,6 +32,8 @@ export interface HomeHandlers {
   /** Removed items still waiting (null: removing not available here); `byDrive`: their bytes per
    * drive root, which still take space there until deleted for good (D156). */
   removed(): { count: number; bytes: number; byDrive?: Record<string, number> } | null;
+  /** Bytes deleted for good since Rhizome was opened. */
+  deletedNow?(): number;
   showRemoved(): void;
   /** The detailed numbers page (the old Overview). */
   overview(): void;
@@ -240,7 +242,15 @@ export class HomeView {
         h("p", {}, m.state === "waiting" ? `${m.app} was moved to ${m.dest}. Does it work?` : `Rhizome stopped while moving ${m.app}. Finish it safely.`),
         h("button", { class: "primary", onclick: () => this.on.checkMove?.(m) }, m.state === "waiting" ? "Check it" : "Finish safely")));
     }
-    right.append(h("div", { class: "hm-free" },
+    // Nothing safe is left because it was just cleaned: say that, not "0 B" (it read like a failure).
+    const waits = rm && rm.count > 0 ? rm.bytes : 0;
+    const deleted = this.on.deletedNow?.() ?? 0;
+    if (f.freeable <= 0 && (waits > 0 || deleted > 0)) right.append(h("div", { class: "hm-free" },
+      h("p", {}, "Done: the safe things are cleaned up"),
+      h("b", {}, human(waits || deleted)),
+      h("p", {}, waits > 0 ? "removed. You can still put it back, and it takes up space until it is deleted for good." : "deleted for good. That space is free now."),
+      waits > 0 ? h("button", { onclick: () => this.on.showRemoved() }, "See what was removed") : null));
+    else right.append(h("div", { class: "hm-free" },
       h("p", {}, "Can be freed safely"),
       h("b", {}, human(f.freeable)),
       h("p", {}, f.freeable > 0 ? `${f.freeableCount === 1 ? "1 thing" : `${count(f.freeableCount)} things`} your apps make again by themselves. Keep them ${count(this.on.retention())} days to be able to put them back, or delete them for good to get the space today.` : "Nothing found that is sure to be safe. Your apps and files are left alone."),

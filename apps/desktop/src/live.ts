@@ -6,7 +6,7 @@
 import { FLAG, KIND, type Mark, type Owner, type RiskId, type ViewData } from "./core/format";
 import { Tree, markRank } from "./core/tree";
 
-export interface LiveEntry { name: string; kind: number; size: number; mtime: number; flags: number; cat: number }
+export interface LiveEntry { name: string; kind: number; size: number; mtime: number; /** When it was put here, if that is later than its last change (files, the last months). */ made?: number; flags: number; cat: number }
 export interface LiveDir { dir: string; entries: LiveEntry[] }
 export interface PathMark extends Omit<Mark, "node"> { path: string; node?: number }
 export interface LiveSummary {
@@ -19,6 +19,8 @@ export interface LiveSummary {
   owners: Owner[];
   assignments: { path: string; owner: number; confidence: number }[];
   uncounted: string[];
+  /** The first names of files with more than one name (their second names are in `uncounted`). */
+  linked?: string[];
   apps_known: boolean;
   /** What could not be read, and why (a capped list; `errors` has the full count). */
   unreadable?: { path: string; why: string }[];
@@ -64,6 +66,7 @@ export class LiveTree {
       const base = d.dir.replace(/[\\/]+$/, "");
       for (const e of d.entries) {
         const i = this.tree.append(parent, e.name, e.kind, e.kind === KIND.file ? e.size : 0, e.mtime, e.flags, e.cat);
+        if (e.made) this.tree.putHere.set(i, e.made);
         added++;
         if (e.kind === KIND.dir) this.dirs.set(this.key(`${base}${this.sep}${e.name}`), i);
       }
@@ -86,7 +89,14 @@ export class LiveTree {
   finish(s: LiveSummary): number {
     for (const p of s.uncounted) {
       const i = this.find(p);
-      if (i >= 0) this.tree.uncount(i, FLAG.notCounted);
+      if (i < 0) continue;
+      this.tree.uncount(i, FLAG.notCounted);
+      this.tree.addFlag(i, FLAG.hardlink);
+    }
+    // Only a finished scan knows that a file has a second name.
+    for (const p of s.linked ?? []) {
+      const i = this.find(p);
+      if (i >= 0) this.tree.addFlag(i, FLAG.hardlink);
     }
     const marks: Mark[] = [];
     const markOf = new Map<number, number>();

@@ -51,7 +51,7 @@ export interface Style {
 // Risk colours are from the Okabe-Ito colour-blind-safe set, shifted for each background; risk is
 // also always drawn as a shape (see encode.ts), never colour alone.
 const RISK_DARK: Record<RiskId, string> = { safe: "#2cc5a0", probably_safe: "#e8a93a", dont_touch: "#f2743a" };
-const RISK_LIGHT: Record<RiskId, string> = { safe: "#00876a", probably_safe: "#a86e00", dont_touch: "#c2470a" };
+const RISK_LIGHT: Record<RiskId, string> = { safe: "#07704f", probably_safe: "#855b00", dont_touch: "#a83f17" };
 const CATS_DARK = ["#e7708f", "#5cc28f", "#45bccd", "#e7a259", "#7895ee", "#dcc663", "#a884e6", "#c0907a", "#93a1b4", "#69737f", "#aab4c1"];
 const CATS_LIGHT = ["#c2456a", "#2f9363", "#16879a", "#b8742a", "#4565c7", "#9c8418", "#7a55c2", "#93624b", "#5f6d80", "#7f8893", "#56606c"];
 const APPS_DARK = ["#6f9cf0", "#ec7aa4", "#4fc8b6", "#f0a862", "#a487ee", "#86cc63", "#e8cb52", "#58bce9", "#e0806a", "#bcc962", "#cf88e2", "#62d6d6"];

@@ -5,7 +5,7 @@ personalities from an expert in OS to a random old lady with low comprehension .
 studies, skills, resources ... be thorough, detailed, meticulous ... be harsh". This report is the
 result. It changes no code. Fixes are proposed per finding, and the owner picks which ones to do.
 
-Code state reviewed: `main` at `91ff3f0` plus the uncommitted D151/D152 batch (every word readable,
+Code state reviewed: `main` at `9ad3126` plus the uncommitted D151/D152 batch (every word readable,
 same verdict words), the version on the owner's laptop on 2026-12-20.
 
 ## 1. Method

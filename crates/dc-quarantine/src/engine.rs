@@ -205,6 +205,9 @@ pub struct Outcome {
 pub struct Restored {
     /// (original place, where it went).
     pub back: Vec<(PathBuf, PathBuf)>,
+    /// (its old place, where it is now) of each item, or file of an item that was moved file by
+    /// file, that came back under another name because something newer has the old one.
+    pub renamed: Vec<(PathBuf, PathBuf)>,
     /// What could not be restored, and notes.
     pub problems: Vec<Skipped>,
 }
@@ -1295,6 +1298,9 @@ impl<'a> Engine<'a> {
                     match self.ops.rename(&from, &to) {
                         Ok(()) => {
                             here += 1;
+                            if to != wanted {
+                                out.renamed.push((wanted, to));
+                            }
                             back.push(journal::text(&Line::FileRestored {
                                 n: item.n,
                                 rel: rel.clone(),
@@ -1396,6 +1402,9 @@ impl<'a> Engine<'a> {
                         }),
                     );
                     self.log("restored", &to, item.record.bytes, "");
+                    if to != *original {
+                        out.renamed.push((original.clone(), to.clone()));
+                    }
                     out.back.push((original.clone(), to));
                 }
                 Err(e) => problem(&mut out, plain(&e)),

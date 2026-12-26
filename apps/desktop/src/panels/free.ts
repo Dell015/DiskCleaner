@@ -6,7 +6,8 @@
 // through the review screen.
 
 import { byVerdict, clearables, whose, type AppCard, type Clearable } from "../core/apps";
-import { inUseNote } from "../core/cleanup";
+import { inUseNote, titleWithOwner } from "../core/cleanup";
+import { about } from "../core/explain";
 import { ago } from "../core/inventory";
 import type { Tree } from "../core/tree";
 import { count, counted, human } from "../core/util";
@@ -55,6 +56,9 @@ export class FreeView {
     this.placesOf = tree;
     if (!force && this.last && this.last.tree === tree && this.last.version === tree.version && this.last.step === this.step) return;
     this.last = { tree, version: tree.version, step: this.step, now };
+    // Every tick draws the page again: the control that had the focus gets it back at the end, so
+    // the keyboard and a screen reader stay where they were.
+    const had = document.activeElement instanceof HTMLElement && this.el.contains(document.activeElement) ? document.activeElement.dataset.focus : undefined;
     clear(this.el);
     const f = homeFacts(tree, now, this.on.kinds());
     const page = h("div", { class: "home free" });
@@ -63,7 +67,7 @@ export class FreeView {
     STEPS.forEach((label, k) => {
       const n = k + 1;
       const on = n === this.step;
-      steps.append(h("li", {}, h("button", { class: on ? "on" : "", attrs: on ? { "aria-current": "step" } : {}, onclick: () => this.goAndShow(tree, now, n) },
+      steps.append(h("li", {}, h("button", { class: on ? "on" : "", attrs: { "data-focus": `step-${n}`, ...(on ? { "aria-current": "step" } : {}) }, onclick: () => this.goAndShow(tree, now, n) },
         h("span", { class: "fr-n" }, String(n)), h("span", {}, h("b", {}, label), h("span", {}, k === 0 && f.lookFirstCount ? `${f.freeable > 0 ? `${human(f.freeable)} can go, ` : ""}${human(f.lookFirst)} to look at first` : amounts[k] > 0 ? human(amounts[k]) : "nothing found")))));
     });
     page.append(
@@ -75,9 +79,10 @@ export class FreeView {
     if (this.step === 1) page.append(...this.cleanup(tree));
     else if (this.step === 2) page.append(...this.appList(tree, now, f.unused, "These apps have not been started in over six months (as Windows records it). Open one to see what it keeps and to uninstall it with its own uninstaller.", "No app is known to be unused for six months. (Rhizome only knows for apps Windows records starts of.)"));
     else page.append(...this.appList(tree, now, f.games, this.on.canMove?.() ? "Games are big and you may still play them: moving one to another drive frees space without losing it. Press Move next to a game (Rhizome copies it, checks every byte, and you test it before the old copy goes)." : "Games are big and you may still play them: moving one to another drive frees space without losing it. Moving is not switched on in this build yet; for now, open a game to see where it is, or uninstall it from its launcher.", "No games found in this scan.", true));
-    const next = this.step < 3 ? h("button", { class: "primary", onclick: () => this.goAndShow(tree, now, this.step + 1) }, `Next: ${STEPS[this.step]}`) : h("button", { class: "primary", onclick: () => this.on.home() }, "Done");
-    page.append(h("div", { class: "fr-nav" }, this.step > 1 ? h("button", { onclick: () => this.goAndShow(tree, now, this.step - 1) }, "Back") : h("span", {}), next));
+    const next = this.step < 3 ? h("button", { class: "primary", attrs: { "data-focus": `step-${this.step + 1}` }, onclick: () => this.goAndShow(tree, now, this.step + 1) }, `Next: ${STEPS[this.step]}`) : h("button", { class: "primary", onclick: () => this.on.home() }, "Done");
+    page.append(h("div", { class: "fr-nav" }, this.step > 1 ? h("button", { attrs: { "data-focus": `step-${this.step - 1}` }, onclick: () => this.goAndShow(tree, now, this.step - 1) }, "Back") : h("span", {}), next));
     this.el.append(page);
+    if (had) this.el.querySelector<HTMLElement>(`[data-focus="${had}"]`)?.focus({ preventScroll: true });
   }
 
   private goAndShow(tree: Tree, now: number, step: number): void {
@@ -102,9 +107,10 @@ export class FreeView {
     out.push(h("div", { class: "fr-sum" },
       h("p", {}, "A cache is a copy an app keeps so it opens faster. The app makes it again when it needs it. Leftovers are what apps left behind when they were removed."),
       pick?.enabled() ? h("div", { class: "fr-actions" },
-        safe.items.length ? h("button", { onclick: () => { this.on.setPicked(safeNodes, true); this.refresh(); } }, `Tick all safe (${count(safeNodes.length)})`) : null,
-        h("button", { onclick: () => { this.on.setPicked(items.map((c) => c.node), false); this.refresh(); } }, "Untick all"),
-        h("button", { class: "primary", attrs: ticked.count ? {} : { disabled: "" }, onclick: () => this.on.review() }, ticked.count ? `Review and remove ${human(ticked.bytes)}…` : "Review and remove…")) : null));
+        safe.items.length ? h("button", { attrs: { "data-focus": "tick-all" }, onclick: () => { this.on.setPicked(safeNodes, true); this.refresh(); } }, `Tick all safe (${count(safeNodes.length)})`) : null,
+        h("button", { attrs: { "data-focus": "untick-all" }, onclick: () => { this.on.setPicked(items.map((c) => c.node), false); this.refresh(); } }, "Untick all"),
+        h("button", { class: "primary", attrs: { "data-focus": "review", ...(ticked.count ? {} : { disabled: "" }) }, onclick: () => this.on.review() }, ticked.count ? `Review and remove ${human(ticked.bytes)}…` : "Review and remove…"),
+        ticked.count ? null : h("span", { class: "quiet" }, "Tick something first.")) : null));
     // Safest first, each list with its own sum: they are never added up (D159).
     const lists: [string, string, typeof safe][] = [
       ["Can go", "Safe to remove.", safe],
@@ -124,20 +130,22 @@ export class FreeView {
   }
 
   private clearRow(tree: Tree, c: Clearable): HTMLElement {
-    const box = pickBox(this.on.pick, c.node, c.title);
+    const title = titleWithOwner(c.title, whose(tree, c.node));
+    const box = pickBox(this.on.pick, c.node, title);
+    if (box) box.dataset.focus = `pick-${c.node}`;
     box?.addEventListener("change", () => setTimeout(() => this.refresh(), 0));
-    // The path is many hard words (F10): say whose it is, and keep the path one click away.
-    const owner = whose(tree, c.node);
+    // The path is many hard words (F10): the title says whose it is, and the path is one click away.
     const inUse = inUseNote(c.reason);
-    const place = h("details", { class: "quiet" }, h("summary", {}, "Where is it?"), h("span", { class: "path" }, tree.path(c.node)));
+    const says = about(tree, c.node, c.title);
+    const place = h("details", { class: "quiet" }, h("summary", { attrs: { "data-focus": `where-${c.node}` } }, "Where is it?"), h("span", { class: "path" }, tree.path(c.node)));
     place.open = this.placesOpen.has(c.node);
     place.addEventListener("toggle", () => {
       if (place.open) this.placesOpen.add(c.node);
       else this.placesOpen.delete(c.node);
     });
     return h("li", { class: "fr-row" }, box ?? h("span", {}),
-      h("div", { class: "hm-what" }, h("b", {}, c.title),
-        owner && !c.title.toLowerCase().includes(owner.toLowerCase()) ? h("span", {}, owner) : null,
+      h("div", { class: "hm-what" }, h("b", {}, title),
+        says ? h("span", {}, says) : null,
         inUse ? h("span", {}, inUse) : null,
         place),
       h("span", { class: `fr-risk ${c.risk}` }, c.risk === "safe" ? "Can go" : "Look first"),

@@ -73,6 +73,12 @@ export const KEPT_LIST: readonly (readonly [pattern: string, why: string])[] = [
   ["*.kdb", "your password safe (removing it removes your saved passwords)"],
   ["*.psafe3", "your password safe (removing it removes your saved passwords)"],
   [".git", "git repository (history may exist nowhere else)"],
+  // Big files Windows keeps at the top of a drive.
+  [`${DRIVE}pagefile.sys`, "paging file"],
+  [`${DRIVE}hiberfil.sys`, "hibernation file"],
+  [`${DRIVE}swapfile.sys`, "swap file"],
+  [`${DRIVE}bootmgr`, "boot manager"],
+  [`${DRIVE}bootnxt`, "boot manager"],
   ["system volume information", "restore points and volume metadata"],
   ["$recycle.bin", "Recycle Bin"],
 ];
@@ -109,6 +115,8 @@ function driveParts(path: string): string[] | null {
 interface Holds {
   /** Entries looked at so far (they only ever get added). */
   done: number;
+  /** `tree.reflagged` when they were looked at. */
+  reflagged: number;
   list: Map<number, number>;
   saves: Map<number, number>;
   /** Files with more than one name. */
@@ -119,7 +127,7 @@ const HOLDS = new WeakMap<Tree, Holds>();
 /** Looks at every name once per scan, not once per question (a scan can have millions). */
 function holds(tree: Tree): Holds {
   let h = HOLDS.get(tree);
-  if (!h) HOLDS.set(tree, h = { done: 1, list: new Map(), saves: new Map(), links: new Map() });
+  if (h?.reflagged !== tree.reflagged) HOLDS.set(tree, h = { done: 1, reflagged: tree.reflagged, list: new Map(), saves: new Map(), links: new Map() });
   const note = (into: Map<number, number>, i: number): void => {
     for (let a = tree.parent[i]; a > 0 && !into.has(a); a = tree.parent[a]) into.set(a, i);
   };
@@ -199,7 +207,8 @@ export function going(tree: Tree, i: number): { nodes: number[]; bytes: number }
   const walk = (at: number): { nodes: number[]; all: boolean } => {
     if (at !== i && kept.nodes.has(at)) return { nodes: [], all: false };
     if (tree.kind[at] !== KIND.dir) {
-      const goes = !days || (tree.kind[at] === KIND.file && tree.mtime[at] > 0 && tree.mtime[at] <= limit);
+      // Unpacked or copied files keep an old date: they are as old as they have been here (D165).
+      const goes = !days || (tree.kind[at] === KIND.file && tree.mtime[at] > 0 && Math.max(tree.mtime[at], tree.putHere.get(at) ?? 0) <= limit);
       if (goes) bytes += tree.agg[at];
       return { nodes: goes ? [at] : [], all: goes };
     }
@@ -253,7 +262,7 @@ export function eligibility(tree: Tree, i: number): Eligibility {
       const days = ageLimit(tree, i);
       // Around old files they stay (they are marked); a whole folder would take them along.
       if (!days && savesInside) return never(savesInside);
-      if (days && !going(tree, i).nodes.length) return never(tree.kind[i] === KIND.dir ? `nothing in it is older than ${days} days` : `it is not older than ${days} days; only older files are removed here`);
+      if (days && !going(tree, i).nodes.length) return never(tree.kind[i] === KIND.dir ? `nothing in it is older than ${days} days` : `it ${tree.putHere.has(i) ? `was put here less than ${days} days ago` : `is not older than ${days} days`}; only older files are removed here`);
       if (m.risk === "safe") return { group: "safe", why: m.title, reason: m.reason };
       if (m.risk === "probably_safe") return { group: "probably_safe", why: m.title, reason: m.reason };
       return never("Rhizome says to leave it");
@@ -278,6 +287,13 @@ export function eligibility(tree: Tree, i: number): Eligibility {
 
 /** A pick: the entry, and the person's "I checked this" for a Probably safe one. */
 export interface Pick { node: number; checked: boolean }
+
+/** The title of the finding set on this very entry, or "" for something inside a finding: that goes
+ * by its own name, or five folders in Temp would all be "Temporary files" (as in dc_api::cleanup). */
+export function ownTitle(tree: Tree, i: number): string {
+  const mk = tree.mark[i];
+  return mk >= 0 && tree.marks[mk].node === i ? tree.marks[mk].title : "";
+}
 
 /** Drop picks that are inside other picks (the outer one moves them anyway). */
 export function outermost(tree: Tree, nodes: number[]): number[] {
@@ -370,9 +386,35 @@ export function placeName(path: string): string {
   return app && !name.toLowerCase().includes(app.toLowerCase()) ? `${name} (${app})` : name;
 }
 
+/**
+ * A clean-up item's title with whose it is, so rows are not all just "Cache". Not added when the
+ * title says it already: "Chrome cache" needs no "(Google Chrome)".
+ */
+export function titleWithOwner(title: string, owner: string): string {
+  const says = title.toLowerCase();
+  const name = owner.toLowerCase();
+  const known = !name || says.includes(name) || name.split(/[^\p{L}\d]+/u).some((w) => w.length > 3 && says.includes(w));
+  return known ? title : `${title} (${owner})`;
+}
+
+/**
+ * What removed items are called: the title they had in the list, so people find what they ticked
+ * (the app is added when two share one). The person's own files keep their own names.
+ */
+export function heldNames(items: { original: string; title?: string; group?: string }[]): string[] {
+  const titles = items.map((i) => (i.title && i.group?.includes("safe") ? i.title : ""));
+  const names = items.map((i, k) => {
+    const title = titles[k];
+    if (!title) return placeName(i.original);
+    return titleWithOwner(title, titles.indexOf(title) !== titles.lastIndexOf(title) ? appFolder(i.original) : "");
+  });
+  // Still the same name twice: the names of the places tell them apart.
+  return names.map((n, k) => (names.indexOf(n) !== names.lastIndexOf(n) ? placeName(items[k].original) : n));
+}
+
 /** The names of the biggest removed items, and how many more there are (F04). */
-export function biggestNames(items: { original: string; bytes: number }[], max = 5): { names: string[]; more: number } {
-  const names = [...items].sort((a, b) => b.bytes - a.bytes).slice(0, max).map((i) => placeName(i.original));
+export function biggestNames(items: { original: string; bytes: number; title?: string; group?: string }[], max = 5): { names: string[]; more: number } {
+  const names = heldNames([...items].sort((a, b) => b.bytes - a.bytes).slice(0, max));
   return { names, more: items.length - names.length };
 }
 
@@ -386,6 +428,14 @@ const AWAY_SECS = 7 * 86_400;
  */
 export function askFirst(lastOpen: number | null, now: number): boolean {
   return !lastOpen || !(lastOpen > 0) || now < lastOpen || now - lastOpen > AWAY_SECS;
+}
+
+/** What to say when things came back under another name, because something newer has theirs. */
+export function renamedText(renamed: [string, string][] = []): string {
+  if (!renamed.length) return "";
+  const name = (p: string): string => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+  const more = renamed.length > 1 ? ` (and ${renamed.length - 1} more like it)` : "";
+  return ` "${name(renamed[0][0])}" is now called "${name(renamed[0][1])}"${more}, because there is a newer one with the old name.`;
 }
 
 /** Findings whose files are usually open, by reason id, so a skipped one is no surprise (F14). */

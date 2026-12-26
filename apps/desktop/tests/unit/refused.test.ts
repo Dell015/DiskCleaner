@@ -126,9 +126,23 @@ describe("the page refuses what Rust refuses, for the same reasons (F06, F07)", 
 
   it("holds the same names and reasons as the protected list", () => {
     expect(ids.length).toBe(4);
-    const rust = rows.filter((r) => ids.includes(r.id) || r.scope === "AnyDepth").map((r) => [r.pattern, r.why]);
+    // Files Windows keeps at the top of a drive too: they are big, and easy to tick in Files.
+    const atTop = (r: Row): boolean => r.scope === "SelfOnly" && (r.id === "system_file" || r.id === "boot");
+    expect(rows.filter(atTop).length).toBe(5);
+    const rust = rows.filter((r) => ids.includes(r.id) || r.scope === "AnyDepth" || atTop(r)).map((r) => [r.pattern, r.why]);
     expect(rust.length).toBeGreaterThan(70);
     expect(KEPT_LIST.map((r) => [...r]).sort()).toEqual(rust.sort());
+  });
+
+  it("nothing on the protected list can be ticked in Files", () => {
+    const own = new Set(ids);
+    for (const r of rows) {
+      if (r.scope === "AnyDepth" && !own.has(r.id) && !/^[.$a-z]/.test(r.pattern)) continue;
+      const path = (r.scope === "AnyDepth" ? `C:\\Things\\${r.pattern}` : r.pattern).replace(/^\*:/, "C:").replace("\\users\\*", "\\users\\me").replace(/\*/g, "x");
+      if (path === "C:" || path === "C:\\" || !path.startsWith("C:\\")) continue;
+      const { tree, at } = scanOf([path]);
+      expect(eligibility(tree, at(path)).group, path).toBe("never");
+    }
   });
 
   it("agrees on the example paths of dc_protected::not_your_own", () => {

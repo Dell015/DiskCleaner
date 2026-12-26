@@ -3,7 +3,7 @@
 
 import { KIND } from "../core/format";
 import type { Tree } from "../core/tree";
-import { count, date, getSizeUnits, human } from "../core/util";
+import { count, counted, date, getSizeUnits, human } from "../core/util";
 import { lookOf, type ColorMode } from "../graph/encode";
 import type { Palette } from "../graph/style";
 import { textScale } from "../textsize";
@@ -275,7 +275,7 @@ export class ExplorerView {
       h("div", { class: "x-title" }, h("h2", {}, name), h("span", { class: "path" }, f === 0 || t.path(f).replace(/[\\/]+$/, "") === name ? "" : t.path(f))),
       ...(notRead ? [notRead] : []),
       h("button", { class: "x-sortbtn", title: "What kinds of files are in this folder: videos, installers, archives, old files", onclick: () => this.on.sort(f) }, "What's in here?"),
-      h("div", { class: "x-sum" }, h("b", {}, human(t.agg[f])), h("span", {}, `${count(t.files[f])} files, ${count(t.childCount[f])} items here`), bar),
+      h("div", { class: "x-sum" }, h("b", {}, human(t.agg[f])), h("span", {}, `${counted(t.files[f], "file")}, ${counted(t.childCount[f], "item")} here`), bar),
     );
   }
 
@@ -339,7 +339,10 @@ export class ExplorerView {
         continue;
       }
       const isDir = t.kind[i] === KIND.dir;
-      const risk = t.riskOf(i);
+      // "Can go" next to a box that cannot be ticked helps nobody: then it says to leave it, and why.
+      const found = t.riskOf(i);
+      const stays = this.on.pick?.enabled() && (found === "safe" || found === "probably_safe") ? this.on.pick.why(i) : "";
+      const risk = stays ? null : found;
       const owner = t.owner[i];
       const share = t.agg[i] / folderSize;
       const changed = isDir ? t.newest[i] : t.mtime[i];
@@ -347,13 +350,13 @@ export class ExplorerView {
       const bar = h("span", { class: "x-bar" }, h("span", {}));
       (bar.firstElementChild as HTMLElement).style.width = `${Math.max(share > 0 ? 1 : 0, share * 100)}%`;
       const row = h("div", { class: `x-row${i === this.selected ? " on" : ""}${isDir ? " dir" : ""}`, attrs: { role: "row", id: `file-${i}`, "aria-rowindex": String(k + 1), "data-node": String(i), "aria-selected": String(i === this.selected) } },
-        h("span", { class: "c-name", attrs: cell }, pickBox(this.on.pick, i, t.names[i]), shapeIcon(lookOf(t, i, false, false, this.mode, p), 13), h("span", { class: "nm" }, t.names[i]), isDir && t.childCount[i] > 0 ? h("span", { class: "chev", attrs: { "aria-hidden": "true" } }, "›") : null),
+        h("span", { class: "c-name", attrs: cell }, pickBox(this.on.pick, i, t.names[i]), shapeIcon(lookOf(t, i, false, false, this.mode, p, stays !== ""), 13), h("span", { class: "nm" }, t.names[i]), isDir && t.childCount[i] > 0 ? h("span", { class: "chev", attrs: { "aria-hidden": "true" } }, "›") : null),
         h("span", { class: "c-size", attrs: cell }, human(t.agg[i])),
         h("span", { class: "c-share", attrs: cell }, bar, h("span", { class: "pct" }, share >= 0.001 ? `${(share * 100).toFixed(share < 0.1 ? 1 : 0)}%` : "")),
         h("span", { class: "c-items", attrs: cell }, isDir ? count(t.files[i]) : ""),
         h("span", { class: "c-date", attrs: cell }, dateOr(changed, date(changed))),
         // Nothing checked says it can go: leave it (the same words as "Can I delete it?", D140).
-        h("span", { class: `c-risk r-${risk ?? "none"}`, title: risk ? "" : "No check says this can go. Unknown means hands off.", attrs: cell }, risk ? RISK_LABELS[risk] : "Leave it"),
+        h("span", { class: `c-risk r-${risk ?? "none"}`, title: stays ? `Cannot be removed: ${stays}` : risk ? "" : "No check says this can go. Unknown means hands off.", attrs: cell }, risk ? RISK_LABELS[risk] : "Leave it"),
         h("span", { class: "c-owner", attrs: cell }, owner >= 0 ? t.owners[owner].name : ""),
       );
       row.style.transform = `translateY(${this.tops[k]}px)`;

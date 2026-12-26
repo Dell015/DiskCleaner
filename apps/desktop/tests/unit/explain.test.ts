@@ -2,7 +2,20 @@ import { describe, expect, it } from "vitest";
 import { buildTree } from "../../src/core/build";
 import { checkView } from "../../src/core/format";
 import { makeDemo } from "../../src/core/demo";
-import { askText, explain, known } from "../../src/core/explain";
+import { about, askText, explain, known } from "../../src/core/explain";
+
+describe("the line under a clean-up row", () => {
+  it("says what it is or how it was found, and nothing when that repeats the title", () => {
+    const tree = buildTree(checkView(makeDemo(20_000, 42, 1_762_000_000)));
+    const row = (start: string): string => {
+      const m = tree.marks.find((x) => x.title.startsWith(start)) as { node: number; title: string };
+      return about(tree, m.node, m.title);
+    };
+    expect(row("Crash dumps")).toContain("crashed");
+    expect(row("Left behind by Norton")).toMatch(/^How Rhizome knows: .+Norton/);
+    expect(row("npm download cache")).toBe("");
+  });
+});
 
 describe("what is this?", () => {
   it("knows the places every Windows PC has", () => {

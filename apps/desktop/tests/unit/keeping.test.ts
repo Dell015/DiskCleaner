@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { whose } from "../../src/core/apps";
 import { buildTree } from "../../src/core/build";
-import { askFirst, biggestNames, daysLeft, deletedText, inUseNote, keptDays } from "../../src/core/cleanup";
+import { askFirst, biggestNames, daysLeft, deletedText, heldNames, inUseNote, keptDays, renamedText, titleWithOwner } from "../../src/core/cleanup";
 import { checkView } from "../../src/core/format";
 import { makeDemo } from "../../src/core/demo";
 import { date } from "../../src/core/util";
@@ -150,5 +150,44 @@ describe("plain words on Free up space", () => {
   it("a missing date is a dash, not \"unknown\" (F21)", () => {
     expect(date(0)).toBe("—");
     expect(date(1_762_000_000)).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe("a clean-up row's title", () => {
+  it("says whose it is, once", () => {
+    expect(titleWithOwner("Cache", "Spotify")).toBe("Cache (Spotify)");
+    expect(titleWithOwner("Discord cache", "discord")).toBe("Discord cache");
+    expect(titleWithOwner("Temp files", "")).toBe("Temp files");
+    expect(titleWithOwner("Chrome cache", "Google Chrome")).toBe("Chrome cache");
+    expect(titleWithOwner("Old installers", "VLC")).toBe("Old installers (VLC)");
+  });
+
+  it("stays the item's name after it is removed", () => {
+    const at = (original: string, title: string, group = "safe") => ({ original, title, group });
+    const L = "C:\\Users\\me\\AppData\\Local";
+    expect(heldNames([at(`${L}\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data`, "Chrome cache"), at(`${L}\\Temp`, "Your temporary files")])).toEqual(["Chrome cache", "Your temporary files"]);
+    // Two with one title: the app tells them apart.
+    expect(heldNames([at(`${L}\\Spotify\\logs`, "Old logs"), at(`${L}\\Discord\\logs`, "Old logs", "probably_safe")])).toEqual(["Old logs (Spotify)", "Old logs (Discord)"]);
+    // The person's own files keep their own names.
+    expect(heldNames([at("C:\\Users\\me\\Downloads\\film.mkv", "Your own file", "your_call")])).toEqual(["film.mkv"]);
+  });
+});
+
+describe("things picked inside a clean-up", () => {
+  const at = (original: string, title: string): { original: string; title: string; group: string } => ({ original, title, group: "safe" });
+
+  it("never share one name in the Removed tab", () => {
+    const T = "C:\\Users\\me\\AppData\\Local\\Temp";
+    expect(heldNames([at(`${T}\\old`, ""), at(`${T}\\mixed`, "")])).toEqual(["old", "mixed"]);
+    // Removed by an earlier version, which kept the title of the whole for each of them.
+    expect(heldNames([at(`${T}\\old`, "Temporary files"), at(`${T}\\mixed`, "Temporary files")])).toEqual(["old", "mixed"]);
+  });
+
+  it("say so when they come back under another name", () => {
+    expect(renamedText()).toBe("");
+    expect(renamedText([])).toBe("");
+    const one: [string, string] = ["C:\\a\\old.log", "C:\\a\\old (restored).log"];
+    expect(renamedText([one])).toBe(' "old.log" is now called "old (restored).log", because there is a newer one with the old name.');
+    expect(renamedText([one, one, one])).toContain("(and 2 more like it)");
   });
 });

@@ -44,13 +44,14 @@ fn write_aged(path: &Path, text: &str, age: u64) {
     set_age(path, age);
 }
 
+/// Make a file last changed, and put there, `age` seconds ago (only Windows lets a test set the second).
 fn set_age(path: &Path, age: u64) {
-    std::fs::File::options()
-        .write(true)
-        .open(path)
-        .unwrap()
-        .set_modified(SystemTime::now() - Duration::from_secs(age))
-        .unwrap();
+    let then = SystemTime::now() - Duration::from_secs(age);
+    let times = std::fs::FileTimes::new().set_modified(then);
+    #[cfg(windows)]
+    let times = std::os::windows::fs::FileTimesExt::set_created(times, then);
+    let file = std::fs::File::options().write(true).open(path).unwrap();
+    file.set_times(times).unwrap();
 }
 
 /// A Temp folder with old files, today's files, and files just on either side of 7 days.
@@ -361,4 +362,60 @@ fn a_lost_journal_line_never_loses_a_file() {
     let back = e.restore(&out.id, None);
     assert!(back.problems.is_empty(), "{:?}", back.problems);
     assert_eq!(files(&w.temp), before, "both old files came back");
+}
+
+/// Unpacking or copying keeps a file's old "last changed" date. An installer's files made a minute
+/// ago can say 2019, and must not go as "older than 7 days" (D165).
+#[cfg(windows)]
+#[test]
+fn a_file_put_there_today_is_not_old_whatever_its_last_change_says() {
+    let w = world();
+    let unpacked = w.temp.join("setup").join("core.dll");
+    std::fs::create_dir_all(unpacked.parent().unwrap()).unwrap();
+    std::fs::write(&unpacked, "still installing").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&unpacked)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(900 * DAY))
+        .unwrap();
+    let places = Here(w.holding.clone());
+    let e = Engine::new(w.data.clone(), &places, &AllowAll, &RealOps);
+
+    let out = e.remove(
+        &[
+            older_than(w.temp.clone(), 7),
+            older_than(unpacked.clone(), 7),
+        ],
+        |_, _| {},
+    );
+
+    assert_eq!(
+        names(&w.temp),
+        [
+            "open-attachment.docx",
+            "setup/core.dll",
+            "sub/just-under.tmp"
+        ]
+    );
+    assert_eq!(out.held.len(), 1, "{:?}", out.skipped);
+}
+
+/// Nothing is overwritten when it goes back, and the new name is told (D165).
+#[test]
+fn a_file_that_comes_back_under_another_name_is_told() {
+    let w = world();
+    let places = Here(w.holding.clone());
+    let e = Engine::new(w.data.clone(), &places, &AllowAll, &RealOps);
+    let out = e.remove(&[older_than(w.temp.clone(), 7)], |_, _| {});
+    let taken = w.temp.join("a-old.tmp");
+    std::fs::write(&taken, "newer").unwrap();
+
+    let back = e.restore(&out.id, None);
+
+    let now = w.temp.join("a-old (restored).tmp");
+    assert_eq!(back.renamed, [(taken.clone(), now.clone())]);
+    assert_eq!(std::fs::read_to_string(taken).unwrap(), "newer");
+    assert_eq!(std::fs::read_to_string(now).unwrap(), "old");
+    assert!(back.problems.is_empty(), "{:?}", back.problems);
 }

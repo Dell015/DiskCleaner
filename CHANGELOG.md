@@ -23,7 +23,7 @@
 - Rhizome says so when removed items exist but cannot be read (after running it as administrator).
 - A removal Rhizome cannot put back by itself is kept until you delete it, and the Removed tab says so.
 - Fixed: the Removed tab could show everything twice after "Put back".
-- Removed items say whose they are ("Cache (Spotify)"), and the review window says that kept items free their space later, not today.
+- Clean-up rows and removed items say whose they are ("Cache (Spotify)"), items you put back leave the list of what can still be put back, and the review window says that kept items free their space later, not today.
 - Reading the scan report through the AI connection is in the log too.
 
 ### Easier to read and reach (D160)
@@ -32,6 +32,28 @@
 - Better support for keyboards, screen readers and Windows contrast themes.
 - Details say why a size can differ from File Explorer.
 - The « in the folder path opens a list of the hidden folders.
+
+### Found by trying the real app (D165)
+- "Older than 7 days" now means changed *and* put there that long ago. Files unpacked or copied today keep their old
+  "last changed" date, so a running installer's files in Temp could count as old.
+- What you removed can be put back right after opening Rhizome. The Removed tab was empty until a scan was done; the start
+  screen now says when something can still be put back.
+- When something comes back under another name, because a newer file has the old one, Rhizome says so.
+- Files no longer says "Can go" next to things that cannot be ticked. It says "Leave it", and why.
+- Files with more than one name (hard links) cannot be ticked. The removal engine always refused them; the page did not know.
+- Things picked inside a clean-up go by their own names, not all by the clean-up's.
+- The start screen says in plain words what Rhizome does.
+
+### Last design check before the first version (D164)
+- Ticking with the keyboard keeps your place on "Free up space"; before, every tick jumped back to the top.
+- A greyed-out Remove button says what is still missing, and takes you there.
+- Windows' own files at the top of a drive (`pagefile.sys`, `hiberfil.sys` and others) can't be ticked in Files.
+- "Look first" items say what they are, or how Rhizome knows an app left them behind.
+- Things keep one name from the list to the review, the Removed tab and the messages.
+- After removing, "Put them back" is in the window itself, and Home says what you cleaned instead of "0 B".
+- The Removed and Clean-up panel has a × and closes with Escape. App pages lead back to where you came from.
+- In a small window, Files keeps the "Can it go?" column. H and F work only on the map. More closes with Escape.
+- "Can go" and "Look first" are darker in light mode, so they are easier to read.
 
 ### Synced folders, mail, passwords and saved games are never offered (D158)
 - Folders synced by Dropbox, Google Drive, iCloud, Box, MEGA, pCloud and similar apps are never offered or removed: removing a file there deletes it on all your devices.

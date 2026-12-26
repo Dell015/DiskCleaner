@@ -11,8 +11,8 @@ import type { Tree } from "./core/tree";
 import { count, counted, getSizeUnits, human, SIZE_UNITS, setSizeUnits, type SizeUnits } from "./core/util";
 import type { LoaderReply, LoaderRequest } from "./loader.worker";
 import { LiveTree, simulateLive, type LiveEvent, type LiveSummary } from "./live";
-import { appsInstalled, cleaningAvailable, driveSpace, folderSizes, pretendDeleted, pathsExist, type Removal, emptyCleanup, emptyExpired, expiredCleanups, listCleanups, missingHolding, pretendInUse, pretendSlow, removeItems, restoreItems, uninstallApp, usePretendCleaning, type CleanupInfo, type PickRequest } from "./platform";
-import { askFirst, attach, biggestNames, daysLeft, deletedText, detach, eligibility, going, inUseNote, keptDays, outermost, placeName } from "./core/cleanup";
+import { appsInstalled, cleaningAvailable, driveSpace, folderSizes, pretendDeleted, pathsExist, type Removal, emptyCleanup, emptyExpired, expiredCleanups, listCleanups, missingHolding, pretendInUse, pretendSlow, removeItems, restoreItems, uninstallApp, usePretendCleaning, type CleanupInfo, type CleanupItem, type PickRequest } from "./platform";
+import { askFirst, attach, biggestNames, daysLeft, deletedText, detach, eligibility, going, heldNames, inUseNote, keptDays, outermost, ownTitle, placeName, renamedText, titleWithOwner } from "./core/cleanup";
 import type { PickHandlers } from "./panels/explorer";
 import { aiStatus, appIcons, cancelDupes, cancelScan, confirmDrive, findDupes, isDesktop, isDriveRoot, latestReport, pickFolder, saveScan, setAiAccess, setAiScope, startScan, suggestedFolders } from "./platform";
 import { applyDupEvent, emptyDups, pathFinder, simulateDups, type DupEvent, type DupState } from "./core/dupes";
@@ -20,7 +20,8 @@ import { makeDemo } from "./core/demo";
 import { checkView } from "./core/format";
 import { driveOf, HomeView, type DriveSpace } from "./panels/home";
 import { GROUP_TEXT, yourFiles, type Group, type GroupId } from "./core/yours";
-import { appCards, biggestPlace, type AppCard } from "./core/apps";
+import { appCards, biggestPlace, whose, type AppCard } from "./core/apps";
+import { about } from "./core/explain";
 import { MoveWindow } from "./panels/move";
 import { Viewer } from "./panels/viewer";
 import { viewableSiblings } from "./core/view";
@@ -316,9 +317,9 @@ function appIconEl(owner: number, name: string): HTMLElement {
 }
 
 /** Open the Library at an app, a group of files, or one of its sections. */
-function openLibrary(how: { owner?: number; group?: GroupId; section?: "all" | "files" }): void {
-  if (how.owner !== undefined) appsView.openApp(how.owner);
-  else if (how.group !== undefined) appsView.openGroup(how.group);
+function openLibrary(how: { owner?: number; group?: GroupId; section?: "all" | "files"; backTo?: { label: string; go: () => void } }): void {
+  if (how.owner !== undefined) appsView.openApp(how.owner, how.backTo);
+  else if (how.group !== undefined) appsView.openGroup(how.group, how.backTo);
   else appsView.setSection(how.section ?? "all");
   if (settings.view === "apps") renderAppsView(true);
   else setViewMode("apps");
@@ -338,15 +339,42 @@ function noteRemoved(list: CleanupInfo[]): void {
   const next = { count: held.length, bytes: held.reduce((a, i) => a + i.bytes, 0), byDrive };
   const changed = !removedNow || removedNow.count !== next.count || removedNow.bytes !== next.bytes;
   removedNow = next;
+  // The start screen has no other way to them.
+  byId("emptyRemoved").hidden = !next.count;
+  byId("emptyRemovedText").textContent = `${human(next.bytes)} you removed can still be put back.`;
   if (changed && settings.view === "home") renderHome(true);
+}
+
+/** What had the focus before the side panel was asked for: closing the panel gives it back. */
+let sideFrom: HTMLElement | null = null;
+
+/** Open the side panel at a list (the calm views hide it until asked), with the focus in it. */
+function openSide(tab: Tab): void {
+  const from = document.activeElement;
+  if (!app.classList.contains("show-side")) sideFrom = from instanceof HTMLElement && from !== document.body ? from : null;
+  app.classList.add("show-side");
+  app.classList.remove("no-side");
+  closeDrawer();
+  setTab(tab);
+  document.querySelector<HTMLElement>(`#side .tabs [data-tab="${tab}"]`)?.focus({ preventScroll: true });
+}
+
+/** The side panel was asked for, so it can be closed again (elsewhere it is part of the page). */
+function sideCloses(): boolean {
+  return byId("sideClose").offsetParent !== null && !app.classList.contains("drawer-on");
+}
+
+function closeSide(): void {
+  stopHold?.();
+  app.classList.remove("show-side");
+  const back = sideFrom?.isConnected && sideFrom.offsetParent ? sideFrom : document.querySelector<HTMLElement>("#viewSeg button.on");
+  sideFrom = null;
+  back?.focus({ preventScroll: true });
 }
 
 /** Open the side panel at the Removed tab. */
 function openRemovedTab(): void {
-  app.classList.add("show-side");
-  app.classList.remove("no-side");
-  closeDrawer();
-  setTab("removed");
+  openSide("removed");
 }
 
 /** Something was removed, put back or deleted for good: read the drive and the Removed list again. */
@@ -473,12 +501,13 @@ const home = new HomeView(byId("home"), {
   },
   apps: () => openLibrary({ section: "all" }),
   files: () => openLibrary({ section: "files" }),
-  openApp: (owner) => openLibrary({ owner }),
-  openGroup: (group) => openLibrary({ group }),
+  openApp: (owner) => openLibrary({ owner, backTo: { label: "Home", go: () => setViewMode("home") } }),
+  openGroup: (group) => openLibrary({ group, backTo: { label: "Home", go: () => setViewMode("home") } }),
   appIcon: appIconEl,
   removed: () => removedNow,
   drive: () => driveNow,
   showRemoved: () => openRemovedTab(),
+  deletedNow: () => deletedNow,
   overview: () => setViewMode("overview"),
   retention: () => settings.retention,
   moves: () => (movingOn ? movesNow : []),
@@ -501,7 +530,7 @@ const free = new FreeView(byId("free"), {
     const nodes = pickedNodes();
     return { count: nodes.length, bytes: t ? nodes.reduce((a, i) => a + going(t, i).bytes, 0) : 0 };
   },
-  openApp: (owner) => openLibrary({ owner }),
+  openApp: (owner) => openLibrary({ owner, backTo: { label: "Free up space", go: () => setViewMode("free") } }),
   appIcon: appIconEl,
   home: () => setViewMode("home"),
   retention: () => settings.retention,
@@ -1634,27 +1663,55 @@ function keptUntil(): string {
   return new Date(Date.now() + settings.retention * 86_400_000).toLocaleDateString(undefined, { day: "numeric", month: "long" });
 }
 
+/** Bytes the review window would remove. */
+let reviewBytes = 0;
+/** Bytes deleted for good since Rhizome was opened. */
+let deletedNow = 0;
+/** Said once the review window is closed: behind it, an Undo cannot be pressed. */
+let afterReview: (() => void) | null = null;
+
+/** What an entry is called in the review: its title in the clean-up list, or its own name. */
+function pickName(t: Tree, i: number): string {
+  const e = eligibility(t, i);
+  const title = e.group === "safe" || e.group === "probably_safe" ? ownTitle(t, i) : "";
+  return title ? titleWithOwner(title, whose(t, i)) : placeName(t.path(i));
+}
+/** The names removed things were shown with, by path, for the messages when they are put back. */
+const shownNames = new Map<string, string>();
+
+/** Go to the first thing that still has to be done before Remove works. */
+function showTodo(): void {
+  const next = document.querySelector<HTMLInputElement>("#reviewList .rv-tick input:not(:checked)")
+    ?? (reviewWhen() === "" ? document.querySelector<HTMLInputElement>('input[name="rvWhen"]') : byId<HTMLInputElement>("ownOk"));
+  next?.scrollIntoView({ block: "center" });
+  next?.focus();
+}
+
 /** Less than 10 GB or a tenth of the drive free: keeping removed items frees nothing it needs now. */
 function nearlyFull(): boolean {
   return Boolean(driveNow && driveNow.free < Math.max(10e9, driveNow.total * 0.1));
 }
 
-function reviewReady(): { ok: boolean; own: boolean } {
+/** Can it go on? `todo`: what the person still has to do first, in words ("" when nothing). */
+function reviewReady(): { ok: boolean; own: boolean; todo: string } {
   const t = state.tree;
-  if (!t) return { ok: false, own: false };
+  if (!t) return { ok: false, own: false, todo: "" };
   let any = false;
   let own = false;
-  let unticked = false;
+  let unticked = 0;
   for (const i of pickedNodes()) {
     const g = eligibility(t, i).group;
     if (g === "never") continue;
     any = true;
     if (g === "your_call") own = true;
-    if (g === "probably_safe" && !picks.get(i)) unticked = true;
+    if (g === "probably_safe" && !picks.get(i)) unticked++;
   }
   const fresh = scanAgeMinutes() < SCAN_FRESH_MINUTES;
-  const ok = any && fresh && !unticked && (!own || byId<HTMLInputElement>("ownOk").checked) && reviewWhen() !== "";
-  return { ok, own };
+  const todo = !any || !fresh ? ""
+    : unticked ? `Tick “I checked this” on the ${counted(unticked, "item")} marked Look first`
+      : reviewWhen() === "" ? "Choose when the space should come back"
+        : own && !byId<HTMLInputElement>("ownOk").checked ? "Tick the line about your own files" : "";
+  return { ok: any && fresh && !todo, own, todo };
 }
 
 function renderReview(): void {
@@ -1680,25 +1737,33 @@ function renderReview(): void {
     const sec = h("section", { class: `rv-group rv-${g}` }, h("h3", {}, GROUP_LABEL[g], h("span", { class: "quiet" }, ` ${count(items.length)} · ${human(bytes)}`)));
     for (const i of items.sort((a, b) => sizeOf(b) - sizeOf(a))) {
       const e = eligibility(t, i);
+      const name = pickName(t, i);
+      const says = g === "never" ? e.why : g === "your_call" ? "Your own file or folder: Rhizome has no opinion on it." : about(t, i, e.why);
       const row = h("div", { class: "rv-row" },
         g === "probably_safe" ? (() => {
-          const c = h("input", { attrs: { type: "checkbox", "aria-label": `I checked ${t.names[i]}` } });
+          const c = h("input", { attrs: { type: "checkbox", "aria-label": `I checked this: ${name}` } });
           c.checked = Boolean(picks.get(i));
           c.addEventListener("change", () => { picks.set(i, c.checked); updateReviewButton(); });
-          return h("label", { class: "rv-tick", title: "I checked this" }, c, "checked");
+          return h("label", { class: "rv-tick" }, c, "I checked this");
         })() : null,
         h("div", { class: "rv-main" },
-          h("b", {}, placeName(t.path(i))),
+          h("b", {}, name),
           h("span", { class: "path" }, t.path(i)),
-          h("span", { class: "quiet" }, g === "never" ? e.why : g === "your_call" ? "Your own file or folder: Rhizome has no opinion on it." : e.why),
+          says ? h("span", { class: "quiet" }, says) : null,
           g !== "never" && e.reason && inUseNote(e.reason) ? h("span", { class: "quiet" }, inUseNote(e.reason)) : null),
         h("span", { class: "rv-size" }, human(sizeOf(i))),
-        h("button", { class: "rv-x", title: "Leave it out", attrs: { "aria-label": `Leave ${t.names[i]} out` }, onclick: () => { picks.delete(i); pickbar(); renderReview(); renderFlat(); renderSide(); } }, "×"));
+        h("button", { class: "rv-x", title: "Leave it out", attrs: { "aria-label": `Leave out: ${name}` }, onclick: () => {
+          const at = [...list.querySelectorAll(".rv-x")].indexOf(document.activeElement as Element);
+          picks.delete(i); pickbar(); renderReview(); renderFlat(); renderSide();
+          // The list was drawn again: go on at the next one.
+          const left = list.querySelectorAll<HTMLElement>(".rv-x");
+          (left[Math.min(Math.max(0, at), left.length - 1)] ?? byId("reviewCancel")).focus();
+        } }, "×"));
       sec.append(row);
     }
     list.append(sec);
   }
-  byId("reviewTotal").textContent = `${human(total)} will be removed`;
+  reviewBytes = total;
   const warn = byId("reviewWarn");
   const age = scanAgeMinutes();
   warn.textContent = age >= SCAN_FRESH_MINUTES
@@ -1715,7 +1780,7 @@ function renderReview(): void {
   const date = keptUntil();
   byId("whenBox").hidden = !canNow;
   clear(byId("whenKeep"));
-  byId("whenKeep").append(h("b", {}, `Keep them ${count(days)} days`), `: you can put them back. The space is free on ${date}, not today, when they are deleted for good.`);
+  byId("whenKeep").append(h("b", {}, `Keep them ${count(days)} days`), `: you can put them back. They still take up space until ${date}, when they are deleted for good.`);
   clear(byId("whenNow"));
   byId("whenNow").append(h("b", {}, "Delete them for good now"), " and get the space back today. They cannot be put back.");
   const whenNote = [
@@ -1732,8 +1797,12 @@ function renderReview(): void {
 }
 
 function updateReviewButton(): void {
-  const { ok, own } = reviewReady();
+  const { ok, own, todo } = reviewReady();
   const now = reviewWhen() === "now";
+  byId("reviewTotal").textContent = `${human(reviewBytes)} will be ${now && !own ? "deleted for good" : "removed"}`;
+  // A greyed-out button says why, and the words lead there.
+  byId("reviewWhy").textContent = todo ? `${todo} to go on` : "";
+  byId("reviewWhy").hidden = !todo;
   const go = byId<HTMLButtonElement>("reviewGo");
   go.disabled = !ok;
   // Deleting for good, like removing own files, needs a hold (D153).
@@ -1745,6 +1814,8 @@ function updateReviewButton(): void {
 }
 
 function openReview(): void {
+  afterReview = null;
+  byId("reviewTitle").textContent = "Review before removing";
   byId<HTMLInputElement>("ownOk").checked = false;
   // Keep is the default; with a nearly full drive nothing is chosen, and the person picks (D156).
   document.querySelectorAll<HTMLInputElement>('input[name="rvWhen"]').forEach((r) => { r.checked = r.value === "keep" && !nearlyFull(); });
@@ -1772,6 +1843,7 @@ async function doRemove(): Promise<void> {
   if (!t || !reviewReady().ok) return;
   const nodes = pickedNodes().filter((i) => eligibility(t, i).group !== "never");
   const byPath = new Map(nodes.map((i) => [t.path(i).toLowerCase(), i]));
+  for (const i of nodes) shownNames.set(t.path(i).toLowerCase(), pickName(t, i));
   const ownOk = byId<HTMLInputElement>("ownOk").checked;
   // Each tick goes only with the items it was given for.
   const request = (i: number): PickRequest => {
@@ -1785,6 +1857,7 @@ async function doRemove(): Promise<void> {
   const nowNodes = deleteNow ? nodes.filter((i) => eligibility(t, i).group !== "your_call") : [];
   const keepNodes = nodes.filter((i) => !nowNodes.includes(i));
   byId<HTMLButtonElement>("reviewGo").hidden = true;
+  byId("reviewWhy").hidden = true;
   setReviewBusy(true);
   byId("reviewProgress").hidden = false;
   byId("reviewStep").textContent = "Checking and moving…";
@@ -1811,6 +1884,7 @@ async function doRemove(): Promise<void> {
         try {
           deleted = await emptyCleanup(r.id);
           deletedItems = r.held.length;
+          deletedNow += deleted;
           // Anything that could not be deleted now (in use) stays in the Removed tab.
           if (deleted < moved) notDeleted = `${human(moved - deleted)} could not be deleted now (a program may be using it). It is still in the Removed tab, so you can try again later.`;
         } catch (err) {
@@ -1847,7 +1921,11 @@ async function doRemove(): Promise<void> {
       res.append(ul);
     }
     // Where to find them (F13): the Removed tab is out of sight in the calm look.
-    if (kept.held.length || notDeleted) res.append(h("button", { class: "textlink rv-see", onclick: () => { byId<HTMLDialogElement>("review").close(); openRemovedTab(); } }, "See what was removed"));
+    const leave = (then: () => void) => (): void => { afterReview = null; byId<HTMLDialogElement>("review").close(); then(); };
+    if (kept.held.length || notDeleted) res.append(h("div", { class: "rv-result-actions" },
+      kept.id ? h("button", { onclick: leave(() => void undoCleanup(kept.id)) }, kept.held.length === 1 ? "Put it back" : "Put them back") : null,
+      h("button", { onclick: leave(openRemovedTab) }, "See what was removed")));
+    byId("reviewTitle").textContent = deletedItems || kept.held.length ? "Done" : "Nothing was removed";
     res.hidden = false;
     // The button that had the focus is gone. Not to Done: a key still held down would press it.
     res.tabIndex = -1;
@@ -1862,12 +1940,12 @@ async function doRemove(): Promise<void> {
     refresh(false);
     renderSide();
     spaceChanged();
-    if (kept.id) toastAction(`Removed ${human(keptBytes)}, kept until ${date}.`, "Undo", () => void undoCleanup(kept.id));
-    else if (deletedItems) toast(`Deleted for good: ${human(deleted)} freed.`);
+    if (kept.id) afterReview = () => toastAction(`Removed ${human(keptBytes)}, kept until ${date}.`, "Undo", () => void undoCleanup(kept.id));
   } catch (err) {
     byId("reviewProgress").hidden = true;
     showError(String(err));
     byId<HTMLButtonElement>("reviewGo").hidden = false;
+    updateReviewButton();
   } finally {
     setReviewBusy(false);
   }
@@ -1916,8 +1994,8 @@ async function undoCleanup(id: string, only: [string, number][] | null = null): 
     spaceChanged();
     const note = r.problems.length ? ` ${count(r.problems.length)} could not: ${r.problems[0].why}` : "";
     const one = r.back.length === 1;
-    const done = r.back.length ? `Put back ${one ? placeName(r.back[0][0]) : `${count(r.back.length)} items`}.${seen ? "" : ` Scan again to see ${one ? "it" : "them"} in the views.`}` : "Nothing was put back.";
-    toast(`${done}${note}`);
+    const done = r.back.length ? `Put back ${one ? shownNames.get(places[0]) ?? placeName(r.back[0][0]) : `${count(r.back.length)} items`}.${seen ? "" : ` Scan again to see ${one ? "it" : "them"} in the views.`}` : "Nothing was put back.";
+    toast(`${done}${renamedText(r.renamed)}${note}`);
   } catch (err) {
     showError(String(err));
   }
@@ -2086,7 +2164,7 @@ function deleteDay(c: CleanupInfo): string {
 }
 
 /** What a "delete for good" button would delete, by name: the five biggest, and how many more (F04). */
-function goesLine(items: { original: string; bytes: number }[]): HTMLElement {
+function goesLine(items: CleanupItem[]): HTMLElement {
   const { names, more } = biggestNames(items);
   const p = h("p", { class: "quiet rm-goes" }, "Delete for good would delete: ");
   names.forEach((n, k) => p.append(k === 0 ? "" : k === names.length - 1 && !more ? " and " : ", ", h("b", {}, n)));
@@ -2096,7 +2174,7 @@ function goesLine(items: { original: string; bytes: number }[]): HTMLElement {
 
 /** "packages, caches and webCaches" (at most three names). */
 function itemNames(c: CleanupInfo): string {
-  const names = c.items.map((i) => placeName(i.original));
+  const names = heldNames(c.items);
   if (names.length === 1) return names[0];
   if (names.length <= 3) return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `${names.slice(0, 2).join(", ")} and ${count(names.length - 2)} more`;
@@ -2132,6 +2210,7 @@ function emptyButton(id: string, label: string, run: () => Promise<void>): HTMLE
 /** Say what deleting for good did. What could not be deleted is never passed over: that message
  * stays until it is closed. `why`: the error, when a removal could not be deleted at all. */
 function sayDeleted(held: number, freed: number, why = ""): void {
+  deletedNow += freed;
   if (why && !freed) showError(why);
   else if (freed < held) showError(deletedText(held, freed));
   else toast(deletedText(held, freed));
@@ -2220,16 +2299,27 @@ async function renderRemoved(): Promise<void> {
         h("span", { class: "quiet" }, c.never_expires ? "Kept until you delete it: Rhizome cannot put all of it back by itself. Put back says what to do by hand." : c.created > 0 ? `Kept ${counted(daysKept(c), "day")}. Deleted for good on ${deleteDay(c)}.` : "Kept until you delete it (its date was lost)")));
     const ul = h("ul", { class: "rm-items" });
     const SHOWN = 200;
-    for (const it of c.items.slice(0, SHOWN)) {
-      const name = placeName(it.original);
-      const state = it.state === "held" ? "" : it.state === "restored" ? (it.to && it.to !== it.original ? `Done: it is back as ${it.to}` : "Done: it is back in its place") : "Deleted for good";
-      ul.append(h("li", { class: `rm-${it.state}` },
+    const called = new Map(heldNames(c.items).map((n, k) => [c.items[k], n]));
+    for (const [it, n] of called) shownNames.set(it.original.toLowerCase(), n);
+    for (const it of held.slice(0, SHOWN)) {
+      const name = called.get(it) ?? placeName(it.original);
+      ul.append(h("li", {},
         h("div", { class: "rm-what" }, h("b", { title: it.original }, name), h("span", { class: "path", title: it.original }, it.original)),
         h("span", { class: "rm-size" }, human(it.bytes)),
-        it.state === "held" ? h("button", { title: `Move it back to ${it.original}`, attrs: removedBusy.size ? { disabled: "" } : {}, onclick: () => busyWhile(c.id, `Putting back ${name}…`, () => undoCleanup(c.id, [[it.root, it.n]])) }, "Put back") : h("span", { class: "quiet rm-state" }, state)));
+        h("button", { title: `Move it back to ${it.original}`, attrs: { "aria-label": `Put back ${name}`, ...(removedBusy.size ? { disabled: "" } : {}) }, onclick: () => busyWhile(c.id, `Putting back ${name}…`, () => undoCleanup(c.id, [[it.root, it.n]])) }, "Put back")));
     }
     sec.append(ul);
-    if (c.items.length > SHOWN) sec.append(h("p", { class: "quiet" }, `…and ${count(c.items.length - SHOWN)} more. "Put all back" includes them.`));
+    if (held.length > SHOWN) sec.append(h("p", { class: "quiet" }, `…and ${count(held.length - SHOWN)} more. "Put all back" includes them.`));
+    // What is settled already is said below the list, not in it: nothing is left to do there.
+    const settled = (state: "restored" | "emptied", says: string): void => {
+      const items = c.items.filter((i) => i.state === state);
+      if (!items.length) return;
+      const names = items.slice(0, 5).map((i) => (called.get(i) ?? placeName(i.original)) + (i.to && i.to !== i.original ? `, now called ${i.to.split(/[\\/]/).pop()}` : ""));
+      const more = items.length - names.length;
+      sec.append(h("p", { class: "quiet rm-settled", title: items.slice(0, SHOWN).map((i) => i.to || i.original).join("\n") }, `${says}: ${names.join("; ")}${more ? ` and ${count(more)} more` : ""}.`));
+    };
+    settled("restored", "✓ Back in place");
+    settled("emptied", "Deleted for good");
     const bytes = held.reduce((a, i) => a + i.bytes, 0);
     const doing = removedBusy.get(c.id);
     if (doing) sec.append(busyLine(doing));
@@ -2277,6 +2367,12 @@ function bindRemoving(): void {
   const close = (): void => {
     if (!reviewBusy) byId<HTMLDialogElement>("review").close();
   };
+  byId("reviewWhy").addEventListener("click", showTodo);
+  byId("review").addEventListener("close", () => {
+    const say = afterReview;
+    afterReview = null;
+    say?.();
+  });
   byId("review").addEventListener("cancel", (e) => {
     if (reviewBusy) e.preventDefault();
   });
@@ -2310,7 +2406,7 @@ async function setupCleaning(): Promise<void> {
       for (let i = 1; i < t.n && node < 0; i++) if (t.path(i).toLowerCase() === path.toLowerCase()) node = i;
       if (node < 0) return null;
       const e = eligibility(t, node);
-      return { group: e.group, why: e.why, bytes: going(t, node).bytes, isDir: t.kind[node] === KIND.dir };
+      return { group: e.group, why: e.why, title: ownTitle(t, node), bytes: going(t, node).bytes, isDir: t.kind[node] === KIND.dir };
     });
   }
   try {
@@ -2366,6 +2462,7 @@ async function emptyOld(): Promise<void> {
   const doubt = askFirst(last, Date.now() / 1000);
   const old = await expiredCleanups(days);
   const list = await listCleanups();
+  noteRemoved(list);
   const bytes = old.reduce((a, c) => a + c.bytes, 0);
   const run = async (): Promise<void> => {
     const result = await emptyExpired(days, old.map((c) => c.id));
@@ -2523,7 +2620,18 @@ function setTab(t: Tab): void {
 
 function renderSide(): void {
   const tree = state.tree;
-  if (!tree) return;
+  // What was removed can be put back without a scan, for example after Rhizome was closed (D165).
+  if (state.tab === "removed" && !state.live?.active) {
+    void renderRemoved();
+    if (tree && state.selected) renderDrawer();
+    return;
+  }
+  if (!tree) {
+    const el = byId(`tab-${state.tab}`);
+    clear(el);
+    el.append(h("p", { class: "lead" }, "Nothing scanned yet."), h("p", { class: "quiet" }, "Scan a folder first; this list fills when the scan is done."));
+    return;
+  }
   if (state.live && !state.live.finished) {
     const el = byId(`tab-${state.tab}`);
     clear(el);
@@ -2540,7 +2648,6 @@ function renderSide(): void {
       renderSide();
     });
   } else if (state.tab === "apps") renderApps(byId("tab-apps"), tree, view.pal, state.owner, actions);
-  else if (state.tab === "removed") void renderRemoved();
   else renderUnreadable();
   if (state.selected) renderDrawer();
 }
@@ -3010,6 +3117,9 @@ function bind(): void {
   const openFile = (): void => file.click();
   byId("open").addEventListener("click", openFile);
   byId("emptyOpen").addEventListener("click", openFile);
+  byId("emptyRemovedBtn").addEventListener("click", openRemovedTab);
+  // How view files are made is for people who use the command line, not for the app's start screen.
+  byId("emptyHint").hidden = isDesktop();
   file.addEventListener("change", () => {
     const f = file.files?.[0];
     if (f) load({ type: "file", file: f });
@@ -3024,21 +3134,26 @@ function bind(): void {
     byId("pause").textContent = state.replay.paused ? "Resume" : "Pause";
   });
   byId("skip").addEventListener("click", finishReplay);
-  byId("panelToggle").addEventListener("click", () => {
-    // Open the side panel at the clean-up list (calm views hide it until asked).
-    app.classList.add("show-side");
-    app.classList.remove("no-side");
-    closeDrawer();
-    setTab("findings");
-  });
+  byId("panelToggle").addEventListener("click", () => openSide("findings"));
+  byId("sideClose").addEventListener("click", closeSide);
   // The More menu closes after a choice, and when clicking anywhere else.
   const more = byId("moreMenu") as HTMLDetailsElement;
   more.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => { more.open = false; }));
   document.addEventListener("click", (e) => {
     if (more.open && !more.contains(e.target as Node)) more.open = false;
   });
+  more.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !more.open) return;
+    e.stopPropagation();
+    more.open = false;
+    more.querySelector("summary")?.focus();
+  });
   document.querySelectorAll<HTMLButtonElement>("#viewSeg button").forEach((b) =>
-    b.addEventListener("click", () => setViewMode((b.dataset.view ?? "files") as ViewMode)));
+    b.addEventListener("click", () => {
+      // Library, on an app's page: back to the whole Library.
+      if (b.dataset.view === "apps" && settings.view === "apps") openLibrary({ section: "all" });
+      else setViewMode((b.dataset.view ?? "files") as ViewMode);
+    }));
   byId("selClear").addEventListener("click", () => {
     if (state.selected) select(null);
     else if (state.focusRoot !== null) focusOn(null);
@@ -3100,7 +3215,8 @@ function bind(): void {
       q.focus();
     } else if (e.key === "Escape") {
       hideMenu();
-      if (state.selected) select(null);
+      if (sideCloses()) closeSide();
+      else if (state.selected) select(null);
       else if (state.focusRoot !== null && settings.view === "map") focusOn(null);
       else if (state.owner >= 0) actions.focusOwner(-1);
       else app.classList.remove("cine");
@@ -3110,13 +3226,14 @@ function bind(): void {
       const tree = state.tree;
       const f = curFolder();
       if (tree && f > 0) goFolder(tree.parent[f], f);
-    } else if (e.key === "f" || e.key === "F") view.fit();
-    else if (e.key === "h" || e.key === "H") app.classList.toggle("cine");
+    } else if ((e.key === "f" || e.key === "F") && settings.view === "map") view.fit();
+    // Only on the map: anywhere else one stray key hid the whole top bar.
+    else if ((e.key === "h" || e.key === "H") && settings.view === "map") app.classList.toggle("cine");
     else if (e.key === " " && state.replay.running) {
       e.preventDefault();
       byId("pause").click();
     } else if (e.key === "Enter") {
-      if ((e.target as HTMLElement).closest("#explorer, button, a")) return;
+      if ((e.target as HTMLElement).closest("#explorer, button, a, summary")) return;
       const s = selectedNode();
       if (s !== null && state.tree?.kind[s] === KIND.dir) focusOn(s);
     }

@@ -132,7 +132,7 @@ fn join(parent: &str, name: &str) -> String {
 fn facts_of(node: &Node) -> NodeFacts {
     NodeFacts {
         is_dir: node.kind == Kind::Dir,
-        mtime_secs: node.mtime.map(|t| t.secs),
+        mtime_secs: node.settled().map(|t| t.secs),
         reparse: node.flags.reparse,
         cloud: node.flags.cloud,
         hardlink: node.flags.hardlink,

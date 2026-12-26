@@ -182,6 +182,20 @@ pub fn leftover_kind_text(kind: dc_leftovers::Kind) -> &'static str {
     }
 }
 
+/// What a leftover is called in the lists, in a plain sentence where one fits.
+fn leftover_title(app: Option<&str>, kind: dc_leftovers::Kind) -> String {
+    match (app, kind) {
+        (Some(app), dc_leftovers::Kind::KnownAppRemoved) => {
+            format!("Left behind by {app}, which is no longer installed")
+        }
+        _ => format!(
+            "{}: {}",
+            app.unwrap_or("unknown app"),
+            leftover_kind_text(kind)
+        ),
+    }
+}
+
 fn refused(node: u32, reason: &str, because: &str, source: &'static str) -> Mark {
     Mark {
         node,
@@ -289,11 +303,7 @@ pub fn analyze(
             node: c.node,
             risk: risk_id(c.risk),
             source: "leftover",
-            title: format!(
-                "{}: {}",
-                f.app.as_deref().unwrap_or("unknown app"),
-                leftover_kind_text(f.kind)
-            ),
+            title: leftover_title(f.app.as_deref(), f.kind),
             reason: c.reason.clone(),
             detail: c.summary.clone(),
             confidence: Some(match f.confidence {

@@ -227,14 +227,32 @@ pub fn size_now(path: &Path) -> (u64, u64) {
     }
 }
 
-/// The size of the file at `path` if it was last changed at `limit` (Unix seconds) or before.
-/// `None` for a newer file, and for one whose time cannot be read: unknown counts as new, as in
-/// the rules that find old files (`dc_rules`).
+/// When the file was put in this place (Unix seconds). A file that was just unpacked or copied keeps
+/// its old "last changed" date, so that date alone does not make it old. Unknown counts as new.
+#[cfg(windows)]
+fn put_here(meta: &Metadata) -> i64 {
+    meta.created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(i64::MAX)
+}
+
+/// Not every other system keeps this time, and none lets a test set it: only the last change counts.
+#[cfg(not(windows))]
+fn put_here(_meta: &Metadata) -> i64 {
+    0
+}
+
+/// The size of the file at `path` if it was last changed, and put there, at `limit` (Unix seconds)
+/// or before. `None` for a newer file, and for one whose time cannot be read: unknown counts as
+/// new, as in the rules that find old files (`dc_rules`).
 #[must_use]
 pub fn old_file(path: &Path, limit: i64) -> Option<u64> {
     let meta = fs::symlink_metadata(path).ok()?;
     let changed = mtime(&meta);
-    (meta.is_file() && !is_link(&meta) && changed > 0 && changed <= limit).then_some(meta.len())
+    let old = changed > 0 && changed.max(put_here(&meta)) <= limit;
+    (meta.is_file() && !is_link(&meta) && old).then_some(meta.len())
 }
 
 /// Every file inside a folder, relative to it (for moving file by file). Links are left out

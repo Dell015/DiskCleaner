@@ -189,6 +189,24 @@ describe("Don't-touch files inside an \"older than N days\" folder (D159)", () =
     });
     expect(going(lt.tree, lt.find("C:\\Temp")).bytes).toBe(10);
   });
+
+  it("a file put there today is not old, whatever its last change says (D165)", () => {
+    const lt = new LiveTree("C:\\");
+    const now = Math.floor(Date.now() / 1000);
+    const entry = (name: string, kind: number, made?: number): object => ({ name, kind, size: kind ? 0 : 10, mtime: kind ? 0 : 1000, made, flags: 0, cat: -1 });
+    lt.add([
+      { dir: "C:\\", entries: [entry("Temp", 1)] },
+      { dir: "C:\\Temp", entries: [entry("setup.dll", 0, now - DAY), entry("unpacked-long-ago.dll", 0, now - 8 * DAY), entry("a.tmp", 0)] },
+    ] as Parameters<LiveTree["add"]>[0]);
+    lt.finish({
+      status: "complete", errors: 0, files: 0, dirs: 0, bytes_on_disk: 0, apps_known: true, owners: [], assignments: [], uncounted: [],
+      marks: [{ source: "rule", reason: "r", detail: "", evidence: [], bytes: 0, path: "C:\\Temp", risk: "safe", title: "Temp", offered: true, min_age_days: 7 }],
+    });
+    const g = going(lt.tree, lt.find("C:\\Temp"));
+    expect(g.nodes.map((i) => lt.tree.names[i]).sort()).toEqual(["a.tmp", "unpacked-long-ago.dll"]);
+    const fresh = eligibility(lt.tree, lt.find("C:\\Temp\\setup.dll"));
+    expect([fresh.group, fresh.why]).toEqual(["never", "it was put here less than 7 days ago; only older files are removed here"]);
+  });
 });
 
 /** Saved games never go, not even where a rule finds them (D163; the same cases as dc-api's age_limit.rs). */

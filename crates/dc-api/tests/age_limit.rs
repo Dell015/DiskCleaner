@@ -262,3 +262,29 @@ fn saved_games_inside_a_finding_stay() {
     );
     assert_eq!(ins.mark(at).unwrap().0.bytes, 107);
 }
+
+/// A file unpacked today keeps its old "last changed" date: it is not old (D165).
+#[test]
+fn a_file_put_there_today_is_not_offered_as_old() {
+    let mut scan = scan(&[
+        (r"Users\bob\AppData\Local\Temp\old.tmp", 100, 30),
+        (r"Users\bob\AppData\Local\Temp\setup.dll", 4000, 900),
+    ]);
+    for n in &mut scan.nodes {
+        let days = if n.name == "setup.dll" { 0 } else { 30 };
+        n.ctime = Some(Timestamp {
+            secs: NOW - days * DAY,
+            nanos: 0,
+        });
+    }
+    let tree = scan.tree().unwrap();
+    let classifier = dc_rules::Classifier::builtin();
+    let found = dc_api::analysis::analyze(&scan, &tree, None, &classifier).unwrap();
+    let offered: Vec<u64> = found
+        .marks
+        .iter()
+        .filter(|m| m.offered)
+        .map(|m| m.bytes)
+        .collect();
+    assert_eq!(offered, [100]);
+}

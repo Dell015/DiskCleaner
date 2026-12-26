@@ -87,14 +87,15 @@
     <section id="empty" aria-label="Start">
       <div class="empty-inner">
         <h1>See what fills your disk</h1>
-        <p>Each folder becomes a node, sized by the space it takes, and the picture grows as the disk is read. Zoom in to go from whole drives down to single files. Findings show what could go, and why.</p>
+        <p>Rhizome looks through a folder or a whole drive, shows what takes the space, and says what can go and why. Nothing is removed until you pick it and confirm.</p>
         <div class="actions">
           <button id="emptyScan" class="primary" hidden>Scan a folder</button>
           <button id="emptyOpen">Open a view file</button>
           <button id="emptyDemo">Try the demo</button>
         </div>
         <div id="suggest" class="suggest" hidden></div>
-        <p class="quiet">Make a view file with <code>dc view-data scan.json --apps apps.json --out view.json</code>, or drop one anywhere on this window. It stays on this computer; nothing is uploaded or deleted.</p>
+        <p id="emptyRemoved" hidden><span id="emptyRemovedText"></span> <button id="emptyRemovedBtn" class="textlink">See what you removed</button></p>
+        <p class="quiet" id="emptyHint">Make a view file with <code>dc view-data scan.json --apps apps.json --out view.json</code>, or drop one anywhere on this window. It stays on this computer; nothing is uploaded or deleted.</p>
       </div>
     </section>
     <!-- Messages live inside boxes that are always there: a screen reader reads out what appears in a
@@ -120,11 +121,12 @@
     <div id="tab-apps" class="tab" role="tabpanel" aria-label="Apps" hidden></div>
     <div id="tab-unread" class="tab" role="tabpanel" aria-label="Not read" hidden></div>
     <div id="tab-removed" class="tab" role="tabpanel" aria-label="Removed" hidden></div>
+    <button id="sideClose" aria-label="Close this panel" title="Close (Esc)">×</button>
     <section id="drawer" aria-label="Details" aria-hidden="true"></section>
   </aside>
-  <dialog id="review" aria-label="Review before removing">
+  <dialog id="review" aria-labelledby="reviewTitle">
     <div class="review-body">
-      <header><h2>Review before removing</h2><button id="reviewClose" aria-label="Close">×</button></header>
+      <header><h2 id="reviewTitle">Review before removing</h2><button id="reviewClose" aria-label="Close">×</button></header>
       <div id="reviewList"></div>
       <p class="quiet" id="reviewNote"></p>
       <fieldset class="rv-when" id="whenBox" hidden>
@@ -139,6 +141,7 @@
       <div role="status"><div id="reviewResult" hidden></div></div>
       <div class="review-actions">
         <span id="reviewTotal"></span>
+        <button id="reviewWhy" class="textlink" hidden></button>
         <button id="reviewCancel">Cancel</button>
         <button id="reviewGo" class="primary holdbtn hold"><span class="fill" aria-hidden="true"></span><span class="label">Remove</span></button>
       </div>

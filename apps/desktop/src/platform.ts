@@ -113,7 +113,7 @@ export interface CleanupItem {
 /** One removal. `keep_days`: how long the person was told it is kept; null (an older removal): use
  * the setting (`keptDays` in core/cleanup.ts). */
 export interface CleanupInfo { id: string; created: number; keep_days: number | null; /** Never deleted automatically: something in it cannot be put back by Rhizome itself (D163). */ never_expires?: boolean; items: CleanupItem[] }
-export interface RestoreResult { back: [string, string][]; problems: { path: string; why: string }[] }
+export interface RestoreResult { back: [string, string][]; /** What has another name now: its old place, and where it is. */ renamed?: [string, string][]; problems: { path: string; why: string }[] }
 
 /** A pretend engine for the browser: nothing on a disk, everything in memory. */
 class Pretend {
@@ -128,7 +128,7 @@ class Pretend {
     return this.wait ? new Promise((done) => setTimeout(done, this.wait)) : Promise.resolve();
   }
   private made = 0;
-  remove(picks: PickRequest[], verdict: (path: string) => { group: string; why: string; bytes: number; isDir: boolean } | null, keepDays: number): Removal {
+  remove(picks: PickRequest[], verdict: (path: string) => { group: string; why: string; title?: string; bytes: number; isDir: boolean } | null, keepDays: number): Removal {
     // Unique like the real engine's (two removals in the same second are two cleanups).
     const id = `${Math.floor(Date.now() / 1000)}-sim-${++this.made}`;
     const out: Removal = { id: "", held: [], skipped: [] };
@@ -142,7 +142,7 @@ class Pretend {
       if (v.group === "probably_safe" && !p.checked) { out.skipped.push([p.path, "it is a Look first item and was not ticked as checked"]); continue; }
       if (v.group === "your_call" && !p.understood) { out.skipped.push([p.path, "removing your own files was not confirmed"]); continue; }
       out.held.push([p.path, v.bytes]);
-      items.push({ root: "(pretend)", n: items.length + 1, original: p.path, held: `(pretend)\\${p.path}`, is_dir: v.isDir, bytes: v.bytes, files: 1, group: v.group, title: v.why, reason: "", state: "held" });
+      items.push({ root: "(pretend)", n: items.length + 1, original: p.path, held: `(pretend)\\${p.path}`, is_dir: v.isDir, bytes: v.bytes, files: 1, group: v.group, title: v.title ?? v.why, reason: "", state: "held" });
     }
     if (items.length) {
       this.cleanups.unshift({ id, created: Date.now() / 1000, keep_days: keepDays, items });
@@ -152,10 +152,10 @@ class Pretend {
   }
 }
 let pretend: Pretend | null = null;
-let pretendVerdict: ((path: string) => { group: string; why: string; bytes: number; isDir: boolean } | null) | null = null;
+let pretendVerdict: ((path: string) => { group: string; why: string; title?: string; bytes: number; isDir: boolean } | null) | null = null;
 
 /** Browser checks only: use the pretend engine with this way of judging paths. */
-export function usePretendCleaning(verdict: (path: string) => { group: string; why: string; bytes: number; isDir: boolean } | null): void {
+export function usePretendCleaning(verdict: (path: string) => { group: string; why: string; title?: string; bytes: number; isDir: boolean } | null): void {
   pretend = new Pretend();
   pretendVerdict = verdict;
 }

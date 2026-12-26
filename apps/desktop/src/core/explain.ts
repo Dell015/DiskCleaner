@@ -214,6 +214,21 @@ export function clues(tree: Tree, i: number): string[] {
   return out;
 }
 
+/**
+ * One line for a clean-up row, so "Look first" has something to look at: what the place is, or how
+ * Rhizome knows an app left it behind. "" when nothing says more than the title.
+ */
+export function about(tree: Tree, i: number, title: string): string {
+  const what = known(tree.path(i))?.what;
+  const said = title.toLowerCase();
+  // Not when it is the title in other words ("npm's download cache." under "npm download cache").
+  if (what && what.toLowerCase().split(/[^\p{L}\d]+/u).some((w) => w.length > 2 && !said.includes(w))) return what;
+  const m = tree.mark[i] >= 0 ? tree.marks[tree.mark[i]] : undefined;
+  if (m?.source !== "leftover") return "";
+  const why = m.evidence.map((e) => e.text).filter(Boolean).slice(0, 2);
+  return why.length ? `How Rhizome knows: ${why.join("; ")}.` : "";
+}
+
 /** Explain one scan entry. */
 export function explain(tree: Tree, i: number): Explanation {
   const path = tree.path(i);

@@ -187,3 +187,52 @@ fn folders_that_cannot_be_read_are_listed_with_a_reason() {
         .expect("the locked folder is listed");
     assert!(hit.why.contains("did not allow"), "{}", hit.why);
 }
+
+/// While a scan runs, the page cannot know that a file has a second name, or that a file with an
+/// old date was put there today; it must be told both (D165).
+#[test]
+fn hard_links_and_files_put_there_lately_are_told() {
+    let dir = tempfile::Builder::new()
+        .prefix("dc-api-live-links")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let one = dir.path().join("one.tmp");
+    std::fs::write(&one, "x").unwrap();
+    std::fs::hard_link(&one, dir.path().join("two.tmp")).unwrap();
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(900 * 86_400);
+    std::fs::File::options()
+        .write(true)
+        .open(&one)
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let mut made = Vec::new();
+    let mut summary = None;
+    run(LiveOptions::new(dir.path()), |e| match e {
+        LiveEvent::Batch { dirs } => {
+            made.extend(dirs.into_iter().flat_map(|d| d.entries).map(|e| e.made));
+        }
+        LiveEvent::Finished(s) => summary = Some(s),
+        _ => {}
+    })
+    .unwrap();
+    let s = summary.expect("a Finished event");
+    assert_eq!((s.linked.len(), s.uncounted.len()), (1, 1));
+    assert_ne!(s.linked, s.uncounted);
+    // Not every other system keeps the time a file was made.
+    if cfg!(windows) {
+        assert!(
+            made.len() == 2 && made.iter().all(Option::is_some),
+            "{made:?}"
+        );
+    }
+}
+
+#[test]
+fn no_rule_asks_for_an_age_the_page_is_not_told_about() {
+    let rules = dc_rules::Classifier::builtin();
+    for r in rules.rules() {
+        let days = i64::from(r.rule.min_age_days.unwrap_or(0));
+        assert!(days < dc_api::live::PUT_HERE_DAYS, "{}", r.rule.id);
+    }
+}

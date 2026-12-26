@@ -168,7 +168,7 @@ pub fn eligibility(ins: &Inspector, path: &str) -> Eligibility {
         return never(why);
     }
     // What the checks say comes first: refusals and "never" verdicts win over everything.
-    if let Some((m, _)) = ins.mark(i) {
+    if let Some((m, set_on)) = ins.mark(i) {
         if m.source == "refused" {
             return never(&format!("Rhizome refuses it: {}", m.detail));
         }
@@ -182,14 +182,21 @@ pub fn eligibility(ins: &Inspector, path: &str) -> Eligibility {
                     return never(&why);
                 }
             }
+            // The finding's title names the whole of it. Something picked inside it goes by its own
+            // name, or five folders in Temp would all be called "Temporary files" (D165).
+            let title = if set_on == i {
+                m.title.clone()
+            } else {
+                String::new()
+            };
             return match m.risk.as_str() {
                 "safe" => Eligibility::Safe {
-                    title: m.title.clone(),
+                    title,
                     reason: m.reason.clone(),
                     min_age_days: ins.min_age_days(i),
                 },
                 "probably_safe" => Eligibility::ProbablySafe {
-                    title: m.title.clone(),
+                    title,
                     reason: m.reason.clone(),
                     min_age_days: ins.min_age_days(i),
                 },

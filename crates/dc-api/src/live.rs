@@ -21,6 +21,9 @@ use crate::ApiError;
 /// Version of the live event format.
 pub const LIVE_SCHEMA_VERSION: u32 = 1;
 
+/// How far back [`LiveEntry::made`] is told; longer than the age limit of any rule.
+pub const PUT_HERE_DAYS: i64 = 90;
+
 /// One entry found in a folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LiveEntry {
@@ -32,6 +35,10 @@ pub struct LiveEntry {
     pub size: u64,
     /// Last change, seconds since 1970; 0 when unknown.
     pub mtime: i64,
+    /// When the file was put here, only if that is later than its last change and in the last
+    /// [`PUT_HERE_DAYS`] days: such a file is not old, whatever its last change says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub made: Option<i64>,
     /// Flag bits (see [`crate::view::flag`]).
     pub flags: u32,
     /// Category index, or -1.
@@ -89,6 +96,9 @@ pub struct LiveSummary {
     pub assignments: Vec<PathAssignment>,
     /// Second names of hard-linked files: their size was sent but must not be counted again.
     pub uncounted: Vec<String>,
+    /// The first names of those files. While a scan runs it is not known yet that a file has more
+    /// names, so the entries were sent without saying so.
+    pub linked: Vec<String>,
     /// Whether installed apps were known (owners and leftovers need them).
     pub apps_known: bool,
     /// What could not be read, and why (at most [`MAX_UNREADABLE`]; `errors` has the full count).
@@ -221,12 +231,18 @@ enum Msg {
     Progress(Progress),
 }
 
-fn entry(n: &dc_core::Node) -> LiveEntry {
+/// `recent`: put here at this time (Unix seconds) or later is told.
+fn entry(n: &dc_core::Node, recent: i64) -> LiveEntry {
+    let changed = n.mtime.map_or(0, |t| t.secs);
     LiveEntry {
         name: n.name.clone(),
         kind: kind_code(n.kind),
         size: own_size(n),
-        mtime: n.mtime.map_or(0, |t| t.secs),
+        mtime: changed,
+        made: n
+            .ctime
+            .map(|t| t.secs)
+            .filter(|&made| n.kind == dc_core::Kind::File && made > changed && made >= recent),
         flags: flag_bits(n),
         cat: category_index(n),
     }
@@ -289,6 +305,10 @@ pub fn run_keep(
         volume_total: volume.map(|v| v.0),
         volume_used: volume.map(|v| v.1),
     });
+    let recent = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .saturating_sub(PUT_HERE_DAYS * 86_400);
     let mut pending: Vec<LiveDir> = Vec::new();
     let mut pending_entries = 0usize;
     let mut last = Instant::now();
@@ -299,7 +319,7 @@ pub fn run_keep(
                 pending_entries += l.entries.len();
                 pending.push(LiveDir {
                     dir: display_path(&l.dir),
-                    entries: l.entries.iter().map(entry).collect(),
+                    entries: l.entries.iter().map(|n| entry(n, recent)).collect(),
                 });
             }
             Ok(Msg::Progress(p)) => sink(LiveEvent::Progress {
@@ -405,6 +425,12 @@ fn summarize(
             .nodes()
             .iter()
             .filter(|n| !n.counted)
+            .map(|n| path(n.id))
+            .collect(),
+        linked: tree
+            .nodes()
+            .iter()
+            .filter(|n| n.counted && n.flags.hardlink)
             .map(|n| path(n.id))
             .collect(),
         apps_known: apps.is_some(),

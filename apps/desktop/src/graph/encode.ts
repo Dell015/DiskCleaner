@@ -58,10 +58,10 @@ function shapeOf(risk: RiskId | null, mode: ColorMode, isDir: boolean, open: boo
   return isDir ? "folder" : "file";
 }
 
-/** How one entry looks. */
-export function lookOf(tree: Tree, i: number, open: boolean, isRoot: boolean, mode: ColorMode, p: Palette): Look {
+/** How one entry looks. `stays`: it cannot be removed whatever its finding says, so it does not look as if it could. */
+export function lookOf(tree: Tree, i: number, open: boolean, isRoot: boolean, mode: ColorMode, p: Palette, stays = false): Look {
   const isDir = tree.kind[i] === KIND.dir;
-  const risk = tree.riskOf(i);
+  const risk = stays ? null : tree.riskOf(i);
   const isLink = tree.kind[i] === KIND.link || (tree.flags[i] & FLAG.link) !== 0;
   const isCloud = (tree.flags[i] & FLAG.cloud) !== 0;
   const base = baseColor(tree, i, mode, p);
