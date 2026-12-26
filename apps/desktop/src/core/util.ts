@@ -45,9 +45,9 @@ export function counted(n: number, one: string, many = `${one}s`): string {
   return `${count(n)} ${n === 1 ? one : many}`;
 }
 
-/** A Unix time as a short local date, or "unknown". */
+/** A Unix time as a short local date, or a dash when there is none (F21). */
 export function date(secs: number): string {
-  if (!secs) return "unknown";
+  if (!secs) return "—";
   const d = new Date(secs * 1000);
   return d.toLocaleDateString("en-CA");
 }

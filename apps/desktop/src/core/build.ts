@@ -6,6 +6,7 @@ export function emptyTree(data: ViewData): Tree {
   const { ownerOf, markOf } = indexAnnotations(data.assignments, data.marks);
   const t = new Tree(data.names.length, data.owners, data.marks, data.categories, ownerOf, markOf);
   t.source = { names: data.names, parent: data.parent };
+  t.asOf = data.created ?? 0;
   return t;
 }
 

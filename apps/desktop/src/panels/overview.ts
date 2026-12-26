@@ -142,8 +142,8 @@ export class OverviewView {
       h("span", { class: "quiet" }, "Sort"),
       ...(["size", "used", "name"] as AppSort[]).map((k) => h("button", { class: this.appSort === k ? "on" : "", attrs: { "aria-pressed": String(this.appSort === k) }, onclick: () => { this.appSort = k; this.redraw(); } }, k === "size" ? "Size" : k === "used" ? "Least used first" : "Name")),
       h("label", { class: "ov-check" }, (() => { const c = h("input", { attrs: { type: "checkbox" } }); c.checked = this.unusedOnly; c.addEventListener("change", () => { this.unusedOnly = c.checked; this.redraw(); }); return c; })(), " Not used for 6 months"));
-    const table = h("div", { class: "ov-apps", attrs: { role: "table", "aria-label": "Apps" } },
-      h("div", { class: "ov-app head", attrs: { role: "row" } }, h("span", {}, "App"), h("span", { class: "r" }, "Size"), h("span", {}, "Last used"), h("span", {}, "Installed"), h("span", {}, "Where")));
+    const table = h("div", { class: "ov-apps", attrs: { role: "group", "aria-label": "Apps" } },
+      h("div", { class: "ov-app head", attrs: { "aria-hidden": "true" } }, h("span", {}, "App"), h("span", { class: "r" }, "Size"), h("span", {}, "Last used"), h("span", {}, "Installed"), h("span", {}, "Where")));
     for (const r of rows.slice(0, this.appsShown)) table.append(...this.appRow(tree, r, now));
     const more = rows.length > this.appsShown ? h("button", { class: "ov-more", onclick: () => { this.appsShown += 50; this.redraw(); } }, `Show ${count(Math.min(50, rows.length - this.appsShown))} more of ${count(rows.length)}`) : null;
     const note = known === 0
@@ -159,7 +159,7 @@ export class OverviewView {
     const old = o.last_used !== undefined && now - o.last_used >= SIX_MONTHS;
     const size = r.bytes > 0 ? h("span", { class: "r b" }, human(r.bytes)) : h("span", { class: "r dim", title: "Nothing of it is in the scanned folders; this is the size its installer stated" }, o.stated_bytes ? `about ${human(o.stated_bytes)}` : "not here");
     const kinds = [...new Set(r.places.map((p) => placeKind(tree.path(p))))];
-    const row = h("button", { class: `ov-app${opened ? " open" : ""}`, attrs: { role: "row", "aria-expanded": String(opened) }, onclick: () => { if (opened) this.open.delete(id); else this.open.add(id); this.redraw(); } },
+    const row = h("button", { class: `ov-app${opened ? " open" : ""}`, attrs: { "aria-expanded": String(opened) }, onclick: () => { if (opened) this.open.delete(id); else this.open.add(id); this.redraw(); } },
       h("span", { class: "nm" }, h("b", {}, o.name), o.publisher ? h("small", {}, o.publisher) : null),
       size,
       h("span", { class: old ? "warn" : "" }, ago(o.last_used, now)),
@@ -263,7 +263,7 @@ export class OverviewView {
     const body: (Node | null)[] = [starters];
     if (d.status === "running") {
       const pct = d.total > 0 ? Math.min(100, (d.done / d.total) * 100) : 0;
-      const bar = h("div", { class: "ov-progress", attrs: { role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.floor(pct)) } }, h("span", {}));
+      const bar = h("div", { class: "ov-progress", attrs: { role: "progressbar", "aria-label": "Looking for duplicate files", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(Math.floor(pct)) } }, h("span", {}));
       (bar.firstElementChild as HTMLElement).style.width = `${pct}%`;
       body.push(h("div", { class: "ov-dup-run" },
         h("div", { class: "row1" }, h("b", {}, `Checking ${scope(d.within)}`), h("span", {}, `${Math.floor(pct)}%`), h("button", { onclick: () => this.on.cancelDups() }, "Stop")),

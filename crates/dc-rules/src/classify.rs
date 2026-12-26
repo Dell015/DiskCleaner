@@ -11,7 +11,8 @@ use crate::validate::validate;
 pub struct NodeFacts {
     /// A folder.
     pub is_dir: bool,
-    /// Last-modified time, seconds since the Unix epoch.
+    /// Since when it is here as it is, seconds since the Unix epoch: the later of its last change
+    /// and the moment it was put in this place (`Node::settled`).
     pub mtime_secs: Option<i64>,
     /// A link, junction or other reparse point.
     pub reparse: bool,

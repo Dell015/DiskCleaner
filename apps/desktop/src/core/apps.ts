@@ -1,6 +1,7 @@
 // The Apps view's data: every app with its size and places, and an app's parts sorted by what
 // deleting them does. Read-only: this only describes the scan.
 
+import { appFolder, eligibility, going } from "./cleanup";
 import { KIND } from "./format";
 import type { Tree } from "./tree";
 
@@ -105,11 +106,14 @@ export interface Clearable {
   /** The finding's title and verdict. */
   title: string;
   risk: "safe" | "probably_safe";
+  /** The finding's reason id. */
+  reason: string;
 }
 
 /**
- * What DiskCleaner's checks offer inside an app's places: the outermost entries marked Safe or
- * Probably safe (and not overruled by a more careful mark above them), biggest first.
+ * What Rhizome's checks offer inside an app's places: the outermost entries marked Safe or
+ * Probably safe that can really be picked (not overruled by a more careful mark above them, or by
+ * something protected inside), biggest first.
  */
 export function clearables(tree: Tree, places: number[]): Clearable[] {
   const out: Clearable[] = [];
@@ -119,14 +123,36 @@ export function clearables(tree: Tree, places: number[]): Clearable[] {
     const mh = tree.markHere[i];
     if (mh >= 0 && tree.mark[i] === mh) {
       const m = tree.marks[mh];
-      if (m.offered && (m.risk === "safe" || m.risk === "probably_safe")) {
-        out.push({ node: i, bytes: tree.agg[i], title: m.title, risk: m.risk });
-        continue; // its inside goes with it
+      if (m.offered && (m.risk === "safe" || m.risk === "probably_safe") && eligibility(tree, i).group === m.risk) {
+        const g = going(tree, i);
+        if (g.nodes.length) {
+          out.push({ node: i, bytes: g.bytes, title: m.title, risk: m.risk, reason: m.reason });
+          continue; // its inside goes with it
+        }
       }
     }
     if (tree.kind[i] === KIND.dir) for (let c = tree.firstChild[i]; c >= 0; c = tree.nextSibling[c]) stack.push(c);
   }
   return out.sort((a, b) => b.bytes - a.bytes);
+}
+
+/** Can go, and Look first: two lists and two sums, never one number for both (D159). */
+export function byVerdict(list: Clearable[]): Record<Clearable["risk"], { items: Clearable[]; bytes: number }> {
+  const of = (risk: Clearable["risk"]): { items: Clearable[]; bytes: number } => {
+    const items = list.filter((c) => c.risk === risk);
+    return { items, bytes: items.reduce((a, c) => a + c.bytes, 0) };
+  };
+  return { safe: of("safe"), probably_safe: of("probably_safe") };
+}
+
+/**
+ * Whose a clean-up item is, in a word: the app that owns it, or the app's folder in AppData or
+ * ProgramData it is in. "" when neither says more than its own name.
+ */
+export function whose(tree: Tree, node: number): string {
+  const o = tree.owner[node];
+  if (o >= 0 && tree.owners[o].kind !== "windows") return tree.owners[o].name;
+  return appFolder(tree.path(node));
 }
 
 /** One circle of an app's network drawing. */

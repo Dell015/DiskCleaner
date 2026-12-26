@@ -31,6 +31,8 @@ export class Tree {
   /** Newest change inside (seconds). */
   newest: Float64Array;
   mtime: Float64Array;
+  /** When a file was put here, where that is later than its last change (told by live scans). */
+  readonly putHere = new Map<number, number>();
   flags: Uint32Array;
   cat: Int8Array;
   firstChild: Int32Array;
@@ -52,6 +54,10 @@ export class Tree {
   private dirs = 0;
   /** Bumped on every change, so views know when to refresh. */
   version = 0;
+  /** Bumped when flags of entries that were there already change (see `addFlag`). */
+  reflagged = 0;
+  /** When a saved scan was made (seconds; 0: a scan of this session). Ages are counted from it. */
+  asOf = 0;
 
   constructor(
     capacity: number,
@@ -297,6 +303,13 @@ export class Tree {
       const up = this.mark[p];
       this.mark[i] = mh >= 0 && (up < 0 || markRank(marks[mh]) >= markRank(marks[up])) ? mh : up;
     }
+    this.version++;
+  }
+
+  /** Something learned about an entry after it was added. */
+  addFlag(i: number, flag: number): void {
+    this.flags[i] |= flag;
+    this.reflagged++;
     this.version++;
   }
 

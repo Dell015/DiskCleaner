@@ -34,6 +34,9 @@ pub enum Line {
     Start {
         /// When (Unix seconds).
         time: i64,
+        /// How many days the person was told it is kept (missing in older journals).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        keep_days: Option<u32>,
     },
     /// About to move item `n` in one step.
     Hold {
@@ -65,6 +68,9 @@ pub enum Line {
         n: u32,
         /// Relative path.
         rel: String,
+        /// Its size (missing in older journals).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bytes: Option<u64>,
     },
     /// Item `n` was not moved (nothing of it, or nothing more).
     Failed {
@@ -148,7 +154,10 @@ mod tests {
 
     #[test]
     fn records_survive_a_lost_line_break_and_a_torn_write() {
-        let a = text(&Line::Start { time: 7 });
+        let a = text(&Line::Start {
+            time: 7,
+            keep_days: None,
+        });
         let b = text(&Line::Held { n: 1 });
         let c = text(&Line::Hold {
             n: 2,
@@ -167,7 +176,13 @@ mod tests {
         let joined = format!("{a}\n{b}{c}\n{{\"op\":\"held\",\"n\"{c}\n");
         let lines = parse(&joined);
         assert_eq!(lines.len(), 4, "{lines:?}");
-        assert_eq!(lines[0], Line::Start { time: 7 });
+        assert_eq!(
+            lines[0],
+            Line::Start {
+                time: 7,
+                keep_days: None
+            }
+        );
         assert_eq!(lines[1], Line::Held { n: 1 });
         assert!(matches!(lines[2], Line::Hold { n: 2, .. }));
         assert!(matches!(lines[3], Line::Hold { n: 2, .. }));

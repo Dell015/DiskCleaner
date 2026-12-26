@@ -1,14 +1,109 @@
 # Changelog
 
 ## Unreleased
+### Ready for a first release (D162)
+- The README says how to install Rhizome, what to do if Windows warns you, and how to check a download. Its safety and privacy claims were checked against the code and corrected.
+- Release files get plain names, a release cannot be built from code that failed a check, and Vite is updated to 7.3.8 (a known security hole in 7.3.7).
+
+### "Older than 7 days" leaves newer files alone (D157)
+- Fixed (critical): clean-ups that say "older than N days" (your Temp folder, crash dumps, logs, Steam's unfinished downloads: 33 rules) moved the whole folder, newer files included. Now only files past the limit go, each one checked again right before it moves; newer files stay where they are.
+- The sizes on Home, in Free up space and in the review count only those old files, and the newer ones stay in the picture after removing.
+- A cache folder picked on its own inside such a folder (for example `Temp\Cache`) keeps the limit too.
+
+### Closed before the first release: what the logic and security checks found (D163)
+- Opening a scan file someone else made can no longer make Windows contact their server (for an
+  app icon).
+- Saved games also stay when they are inside a Temp or cache folder that can be cleaned.
+- Hyper-V checkpoints and KeePass 1 and Password Safe files are never offered.
+- Put back says which files are missing instead of calling everything restored, and what Rhizome
+  cannot put back by itself is never deleted automatically.
+- One failed write on a full drive no longer blocks deleting a removal for good.
+- Nothing is moved into a holding folder that another user of the PC made, and links on a prepared
+  USB stick are not followed when Rhizome lists what was removed.
+- Rhizome says so when removed items exist but cannot be read (after running it as administrator).
+- A removal Rhizome cannot put back by itself is kept until you delete it, and the Removed tab says so.
+- Fixed: the Removed tab could show everything twice after "Put back".
+- Clean-up rows and removed items say whose they are ("Cache (Spotify)"), items you put back leave the list of what can still be put back, and the review window says that kept items free their space later, not today.
+- Reading the scan report through the AI connection is in the log too.
+
+### Easier to read and reach (D160)
+- Settings has a Text size: Normal, Large or Larger. Ctrl and + also zooms.
+- The window fits small laptop screens, and the main buttons stay in view.
+- Better support for keyboards, screen readers and Windows contrast themes.
+- Details say why a size can differ from File Explorer.
+- The « in the folder path opens a list of the hidden folders.
+
+### Found by trying the real app (D165)
+- "Older than 7 days" now means changed *and* put there that long ago. Files unpacked or copied today keep their old
+  "last changed" date, so a running installer's files in Temp could count as old.
+- What you removed can be put back right after opening Rhizome. The Removed tab was empty until a scan was done; the start
+  screen now says when something can still be put back.
+- When something comes back under another name, because a newer file has the old one, Rhizome says so.
+- Files no longer says "Can go" next to things that cannot be ticked. It says "Leave it", and why.
+- Files with more than one name (hard links) cannot be ticked. The removal engine always refused them; the page did not know.
+- Things picked inside a clean-up go by their own names, not all by the clean-up's.
+- The start screen says in plain words what Rhizome does.
+
+### Last design check before the first version (D164)
+- Ticking with the keyboard keeps your place on "Free up space"; before, every tick jumped back to the top.
+- A greyed-out Remove button says what is still missing, and takes you there.
+- Windows' own files at the top of a drive (`pagefile.sys`, `hiberfil.sys` and others) can't be ticked in Files.
+- "Look first" items say what they are, or how Rhizome knows an app left them behind.
+- Things keep one name from the list to the review, the Removed tab and the messages.
+- After removing, "Put them back" is in the window itself, and Home says what you cleaned instead of "0 B".
+- The Removed and Clean-up panel has a × and closes with Escape. App pages lead back to where you came from.
+- In a small window, Files keeps the "Can it go?" column. H and F work only on the map. More closes with Escape.
+- "Can go" and "Look first" are darker in light mode, so they are easier to read.
+
+### Synced folders, mail, passwords and saved games are never offered (D158)
+- Folders synced by Dropbox, Google Drive, iCloud, Box, MEGA, pCloud and similar apps are never offered or removed: removing a file there deletes it on all your devices.
+- Outlook mail, KeePass passwords, virtual computers and saved games can't be picked, and Rhizome says why.
+- Cleaning old files out of a folder leaves logins and cookies inside where they are.
+- The scan report shows your own folder as `%USERPROFILE%`, not with your Windows user name.
+
+### Honest numbers and plainer words when cleaning up (D159)
+- "Can be freed safely" counts only what can go. "Look first" has its own number.
+- Before deleting for good you see the biggest names, and afterwards what could not be deleted.
+- "Cache" is explained where it first appears, and folder paths sit behind "Where is it?".
+- Rhizome asks before deleting old removals if it was not opened for a week or the clock looks wrong.
+
+### Removed things are kept as long as you were told, and deleting says what really went (D161)
+- Each removal remembers how many days you were told it is kept. A shorter time in Settings no longer cuts older removals short; a longer one extends them.
+- Deleting for good: one item that is in use no longer stops the others, the number shown is what was really freed, and what is left stays in the Removed tab. A completely full drive can be emptied too.
+- When some files in a folder were in use, the Removed tab now shows the size of what moved, not of the whole folder.
+
+### Removing says when the space comes back (D156)
+- Removed items stay on your drive for 30 days so you can put them back; the review now says the day the drive gets the space back, and offers "Delete them for good now" to get it back today (hold to confirm). Your own files are always kept 30 days.
+- Home shows removed items still on the drive as "Removed, waiting". After removing, "See what was removed" opens the Removed tab.
+
+### Home says how much space is free (D155)
+- Home's headline is now the free space, as Windows counts it ("341 GB free of 932 GB"), with what Rhizome looked at underneath. The bar shows the whole drive: what the scan found, "Not looked at" (in use, but the scan could not read it) and Free.
+
+### Delete for good needs a hold, never a double-click (D153)
+- Fixed (critical): one ordinary double-click on "Delete for good" in the Removed tab deleted for good, because the "Click again" step took the second click of the double-click.
+- Every "Delete for good" (each removal, "all", and the question at start-up about old removals) now asks you to hold the button for 1.5 seconds while a bar fills. Clicks and double-clicks do nothing; letting go early says to keep holding. Enter and Space work the same way; a screen reader is asked to press again.
+- Settings: choosing fewer days to keep removed items no longer takes a double-click as the confirmation.
+
+### Removals never share a holding folder (D154)
+- Fixed: two removals started in the same millisecond got the same name and shared one holding folder. Also explains the removal test that failed now and then.
+
+### Every word can be read in full (D151)
+- No more names cut off with "…": long file names wrap and their row grows; long paths in the top bar drop earlier folders behind « instead of being sliced; labels in an app's drawing wrap.
+- Nothing smaller than 12px; dimmed rows use a readable grey.
+- All the numbers uses the whole window (the clean-up list is under More).
+- The Your files pages are quieter, and kinds of files have one matching set of line icons.
+
+### Same words everywhere (D152)
+- Can go / Look first / Leave it, on every screen. The clean-up list's filters are Offered / Not offered / Kept.
+
 ### A calmer Files view (D150)
 - Fixed: the Files list could keep showing the previous scan after you opened another one.
 - In the light Calm look, Files uses the whole window: details open beside the list when you pick something; the clean-up list is under More. Folders Windows did not let Rhizome read are shown in the header ("Not read").
 - "Can it go?" says "Leave it" where nothing says an entry can go, instead of staying empty. "1 file", not "1 files".
 
-### Your AI: less by default, and never your user name (D149)
+### Your AI: less by default (D149)
 - Settings, AI assistant: choose **Summary only** (the default: the report, where the space goes, what can go, your apps) or **Everything in the scan** (also any folder and search). With Summary only your AI cannot look inside folders or search.
-- Your Windows user name is hidden: your own folder is shown to the AI as `%USERPROFILE%`.
+- Your own folder is shown to the AI as `%USERPROFILE%`, not with your Windows user name. A file or folder name that contains your name still shows it.
 - Settings now says plainly what your AI can see and that your AI app sends it to the company that runs it.
 
 ### Housekeeping (N99)

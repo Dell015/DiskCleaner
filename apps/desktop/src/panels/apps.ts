@@ -5,7 +5,7 @@
 // files are. Read-only apart from the pick boxes, which only select items for the usual review
 // screen, and the kind a person chooses for an app (remembered on this PC).
 
-import { appCards, clearables, gamesOf, launcherOf, layoutNetwork, placeRole, ROLE_TEXT, type AppCard, type PlaceRole } from "../core/apps";
+import { appCards, byVerdict, clearables, gamesOf, launcherOf, layoutNetwork, placeRole, ROLE_TEXT, type AppCard, type PlaceRole } from "../core/apps";
 import { appKind, APP_KINDS, KIND_TEXT, type AppKind, webAppOf } from "../core/kinds";
 import { viewableIn, viewKind, type ViewKind } from "../core/view";
 import { GROUP_TEXT, GROUPS, yourFiles, type Group, type GroupId } from "../core/yours";
@@ -15,6 +15,7 @@ import { ago } from "../core/inventory";
 import type { Tree } from "../core/tree";
 import { count, counted, human } from "../core/util";
 import { clear, h } from "./dom";
+import { kindIcon } from "./kindicons";
 import { pickBox, type PickHandlers } from "./explorer";
 import { placeKind } from "./panels";
 
@@ -110,6 +111,10 @@ export class AppsView {
   private placesOf = new Map<string, string[]>();
   /** The app whose page is open, or -1 for the grid. */
   owner = -1;
+  /** Where the open app page was opened from, for its back button (null: the Library). */
+  private backTo: { label: string; go: () => void } | null = null;
+  /** A page was opened: the next drawing starts at its top. */
+  private fromTop = false;
   /** The file group whose page is open (when no app page is). */
   private group: GroupId | null = null;
   private last: { tree: Tree; version: number; owner: number; group: GroupId | null } | null = null;
@@ -128,7 +133,7 @@ export class AppsView {
       this.owner = -1;
       this.group = null;
     }
-    const keepScroll = this.last && this.last.owner === this.owner && this.last.group === this.group ? this.el.scrollTop : 0;
+    const keepScroll = !this.fromTop && this.last && this.last.owner === this.owner && this.last.group === this.group ? this.el.scrollTop : 0;
     this.last = { tree, version: tree.version, owner: this.owner, group: this.group };
     this.now = now;
     this.closeMenu();
@@ -139,28 +144,32 @@ export class AppsView {
     else page.append(...this.grid(tree));
     this.el.append(page);
     this.el.scrollTop = keepScroll;
+    this.fromTop = false;
   }
 
   /** The Library at one of its sections (all apps, a kind, or your files). */
   setSection(s: Section): void {
     this.section = s;
+    this.backTo = null;
     this.owner = -1;
     this.group = null;
-    this.el.scrollTop = 0;
+    this.fromTop = true;
   }
 
-  /** Open an app's page (or the grid with -1). */
-  openApp(owner: number): void {
+  /** Open an app's page (or the grid with -1). `backTo`: where its back button leads. */
+  openApp(owner: number, backTo: { label: string; go: () => void } | null = null): void {
     this.owner = owner;
+    this.backTo = backTo;
     if (owner >= 0) this.group = null;
-    this.el.scrollTop = 0;
+    this.fromTop = true;
   }
 
-  /** Open a group of your files (or the grid with null). */
-  openGroup(g: GroupId | null): void {
+  /** Open a group of your files (or the grid with null). `backTo`: as for an app. */
+  openGroup(g: GroupId | null, backTo: { label: string; go: () => void } | null = null): void {
     this.owner = -1;
+    this.backTo = backTo;
     this.group = g;
-    this.el.scrollTop = 0;
+    this.fromTop = true;
   }
 
   private cardsMemo: { tree: Tree; version: number; cards: AppCard[] } | null = null;
@@ -290,7 +299,7 @@ export class AppsView {
       const t = GROUP_TEXT[id];
       const sub = g.kinds.slice(0, 2).map((k) => k.label.toLowerCase()).join(", ");
       grid.append(h("li", {}, h("button", { class: "ap-card", title: t.about, onclick: () => { this.openGroup(id); this.redrawLast(); } },
-        h("span", { class: `ap-icon letter g-${id}`, attrs: { "aria-hidden": "true" } }, t.mark),
+        h("span", { class: `ap-icon letter g-${id}`, attrs: { "aria-hidden": "true" } }, kindIcon(id, 15)),
         h("span", { class: "nm" }, t.title), h("span", { class: "sz" }, human(g.bytes)),
         h("span", { class: "sub" }, `${counted(g.files, "file")} · ${sub}`))));
     }
@@ -377,9 +386,9 @@ export class AppsView {
   private groupPage(tree: Tree, id: GroupId): HTMLElement[] {
     const t = GROUP_TEXT[id];
     const g = yourFiles(tree).find((x) => x.id === id);
-    const back = h("button", { class: "ap-back", onclick: () => { this.openGroup(null); this.redraw(tree); } }, "← Library");
+    const back = this.backButton(tree);
     const head = h("div", { class: "ap-detail-head" },
-      h("span", { class: `ap-icon letter big g-${id}`, attrs: { "aria-hidden": "true" } }, t.mark),
+      h("span", { class: `ap-icon letter big g-${id}`, attrs: { "aria-hidden": "true" } }, kindIcon(id, 20)),
       h("div", { class: "ap-title" }, h("h2", {}, t.title), h("p", { class: "quiet" }, t.about)),
       h("div", { class: "ap-total" }, h("b", {}, human(g?.bytes ?? 0)), h("span", { class: "quiet" }, counted(g?.files ?? 0, "file"))));
     const out: HTMLElement[] = [back, head];
@@ -397,14 +406,15 @@ export class AppsView {
         if (!this.on.preview || !nodes.length) return null;
         const k = viewKind(tree.names[nodes[at]]);
         const word = k === "video" || k === "music" ? "Play" : "View";
-        return h("button", { class: "ap-play", title: folder ? `${word} what is in this folder` : `${word} it here`, onclick: () => this.on.preview?.(nodes, at) }, `▶ ${folder ? `${word} all` : word}`);
+        return h("button", { class: "ap-play", title: folder ? `${word} what is in this folder` : `${word} it here`, onclick: () => this.on.preview?.(nodes, at) }, kindIcon("play", 11), folder ? `${word} all` : word);
       };
+      // Your own files: nothing here has a verdict, so no chip; the count sits with the size (D151).
       const row = (node: number, label: string, size: number, note: string, viewer: HTMLElement | null = null): HTMLElement =>
-        h("li", { class: viewer ? "ap-viewrow" : "" }, h("button", { class: "ap-row", title: tree.path(node), onclick: () => this.on.open(node) },
-          h("span", { class: "verdict keep" }, note), h("span", { class: "nm" }, label), h("span", { class: "sz" }, human(size)), h("span", { class: "path" }, tree.path(node))), viewer);
+        h("li", { class: viewer ? "ap-viewrow" : "" }, h("button", { class: "ap-row yours", title: tree.path(node), onclick: () => this.on.open(node) },
+          h("span", { class: "nm" }, label), h("span", { class: "sz" }, human(size), note ? h("small", {}, ` · ${note}`) : ""), h("span", { class: "path" }, tree.path(node))), viewer);
       if (id === "projects") {
         const ul = h("ul", { class: "ap-list" });
-        for (const n of k.biggest) ul.append(row(n, tree.names[n], tree.agg[n], "Project"));
+        for (const n of k.biggest) ul.append(row(n, tree.names[n], tree.agg[n], ""));
         s.append(ul);
       } else {
         if (k.folders.length) {
@@ -419,13 +429,19 @@ export class AppsView {
           const ul = h("ul", { class: "ap-list" });
           const shown = k.biggest.slice(0, 8);
           const viewable = shown.filter((n) => viewKind(tree.names[n]) !== null);
-          for (const n of shown) ul.append(row(n, tree.names[n], tree.agg[n], "File", viewKind(tree.names[n]) ? play(viewable, viewable.indexOf(n), false) : null));
+          for (const n of shown) ul.append(row(n, tree.names[n], tree.agg[n], "", viewKind(tree.names[n]) ? play(viewable, viewable.indexOf(n), false) : null));
           s.append(h("div", { class: "quiet" }, "Biggest files"), ul);
         }
       }
       out.push(s);
     }
     return out;
+  }
+
+  /** Back to where this page was opened from: Free up space, Home, or the Library's grid. */
+  private backButton(tree: Tree): HTMLElement {
+    const to = this.backTo;
+    return h("button", { class: "ap-back", onclick: () => { this.openApp(-1); this.group = null; if (to) to.go(); else this.redraw(tree); } }, `← ${to?.label ?? "Library"}`);
   }
 
   private detail(tree: Tree, owner: number): HTMLElement[] {
@@ -439,7 +455,7 @@ export class AppsView {
       o.installed && `installed ${o.installed}`,
       `last used ${ago(o.last_used, this.now)}`,
     ].filter(Boolean).join(" · ");
-    const back = h("button", { class: "ap-back", onclick: () => { this.openApp(-1); this.redraw(tree); } }, "← Library");
+    const back = this.backButton(tree);
     const head = h("div", { class: "ap-detail-head" },
       this.icon(owner, o.name, true),
       h("div", { class: "ap-title" }, h("h2", {}, o.name), h("p", { class: "quiet" }, facts)),
@@ -490,25 +506,31 @@ export class AppsView {
     const roles = new Map(card.places.map((p) => [p, placeRole(tree, p, o.folder)] as [number, PlaceRole]));
     const net = h("figure", { class: "ap-netwrap" }, appNetwork(layoutNetwork(tree, card.places, roles, clear, o.name), this.on.appIcon(owner), (n) => this.on.open(n)),
       h("figcaption", { class: "ap-key" },
-        ...([["program", "Needed to run"], ["data", "Settings and data"], ["saves", "Your saves"], ["temp", "Temporary"], ["safe", "Safe to clear"], ["probably_safe", "Probably safe"]] as [string, string][])
+        ...([["program", "Needed to run"], ["data", "Settings and data"], ["saves", "Your saves"], ["temp", "Temporary"], ["safe", "Can go"], ["probably_safe", "Look first"]] as [string, string][])
           .map(([k, t]) => h("span", {}, h("i", { class: `k-${k}` }), t)),
         h("span", { class: "quiet" }, "Circle size is space. Click one to open it.")));
     out.push(net);
     const sec = h("section", { class: "ap-sec" });
-    const clearBytes = clear.reduce((a, c) => a + c.bytes, 0);
-    sec.append(h("h3", {}, h("span", { class: "dot safe" }), clear.length ? `Can be cleared: ${human(clearBytes)}` : "Nothing to clear safely"),
+    sec.append(h("h3", {}, h("span", { class: "dot safe" }), clear.length ? "Can be cleared" : "Nothing to clear safely"),
       h("p", { class: "quiet" }, clear.length ? "Caches, logs and similar files Rhizome checked. The app makes them again when it needs them." : "Rhizome found nothing it is sure the app can do without."));
-    if (clear.length) {
+    // Safest first, each with its own sum: they are never added up (D159).
+    const { safe, probably_safe: look } = byVerdict(clear);
+    for (const [title, text, { items, bytes }] of [
+      ["Can go", "Safe to remove.", safe],
+      ["Look first", "Usually fine to remove, but check each one before you tick it.", look],
+    ] as [string, string, typeof safe][]) {
+      if (!items.length) continue;
+      sec.append(h("h4", {}, `${title}: ${human(bytes)}`), h("p", { class: "quiet" }, text));
       const ul = h("ul", { class: "ap-list" });
-      for (const c of clear.slice(0, 80)) {
+      for (const c of items.slice(0, 80)) {
         const box = this.on.pick ? pickBox(this.on.pick, c.node, tree.names[c.node]) : null;
         ul.append(h("li", {}, ...(box ? [box] : []), h("button", { class: "ap-row", title: tree.path(c.node), onclick: () => this.on.open(c.node) },
-          h("span", { class: `verdict ${c.risk}` }, c.risk === "safe" ? "Safe" : "Probably safe"),
+          h("span", { class: `verdict ${c.risk}` }, c.risk === "safe" ? "Can go" : "Look first"),
           h("span", { class: "nm" }, c.title),
           h("span", { class: "sz" }, human(c.bytes)),
           h("span", { class: "path" }, tree.path(c.node)))));
       }
-      if (clear.length > 80) ul.append(h("li", { class: "quiet" }, `and ${count(clear.length - 80)} more`));
+      if (items.length > 80) ul.append(h("li", { class: "quiet" }, `and ${count(items.length - 80)} more`));
       sec.append(ul);
     }
     out.push(sec);
@@ -523,11 +545,12 @@ export class AppsView {
       const list = byRole.get(r);
       if (!list?.length) continue;
       // What can be cleared is counted above, not again here.
-      const inside = clear.filter((c) => list.some((p) => c.node === p || tree.isAncestor(p, c.node))).reduce((a, c) => a + c.bytes, 0);
-      const bytes = list.reduce((a, p) => a + tree.agg[p], 0) - inside;
+      const inside = byVerdict(clear.filter((c) => list.some((p) => c.node === p || tree.isAncestor(p, c.node))));
+      const bytes = list.reduce((a, p) => a + tree.agg[p], 0) - inside.safe.bytes - inside.probably_safe.bytes;
+      const apart = [inside.safe.bytes > 0 ? `${human(inside.safe.bytes)} that can go` : "", inside.probably_safe.bytes > 0 ? `${human(inside.probably_safe.bytes)} to look at first` : ""].filter(Boolean).join(" and ");
       const s = h("section", { class: "ap-sec" },
         h("h3", {}, h("span", { class: `dot ${r === "temp" ? "probably_safe" : "keep"}` }), `${ROLE_TEXT[r].title}: ${human(bytes)}`),
-        h("p", { class: "quiet" }, inside > 0 ? `${ROLE_TEXT[r].why} (Not counting the ${human(inside)} that can be cleared.)` : ROLE_TEXT[r].why));
+        h("p", { class: "quiet" }, apart ? `${ROLE_TEXT[r].why} (Not counting ${apart}.)` : ROLE_TEXT[r].why));
       const ul = h("ul", { class: "ap-list" });
       for (const p of list.slice(0, 60)) {
         ul.append(h("li", {}, h("button", { class: "ap-row", title: tree.path(p), onclick: () => this.on.open(p) },

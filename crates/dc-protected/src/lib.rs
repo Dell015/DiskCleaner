@@ -18,7 +18,7 @@ mod verdict;
 
 pub use list::{ProtectedList, Row, Scope, BUILTIN, UPGRADE_LEFTOVERS};
 pub use normalize::{normalize, Invalid, NormalPath};
-pub use own::{not_your_own, SYSTEM_TOP};
+pub use own::{game_saves, game_saves_name, not_your_own, SYSTEM_TOP};
 pub use pattern::Pattern;
 pub use resolve::{FakeResolver, FsResolver, PathResolver, Resolution};
 pub use verdict::{Reason, Verdict};

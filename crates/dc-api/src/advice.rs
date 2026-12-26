@@ -97,9 +97,10 @@ pub struct Verdict {
 
 fn risk_text(risk: &str) -> &'static str {
     match risk {
-        "safe" => "Safe: rebuilds itself or is never needed again",
-        "probably_safe" => "Probably safe: look at it before removing",
-        _ => "Don't touch",
+        // The same words as the app (D152).
+        "safe" => "Can go: made again by its app, or never needed again",
+        "probably_safe" => "Look first: usually fine to remove, look at it before removing",
+        _ => "Leave it",
     }
 }
 
@@ -329,7 +330,7 @@ fn deleting(
     if in_user_folder(ins, i) {
         return "Your own files. Nothing on the system depends on them as far as the scan shows, but Rhizome cannot know whether you still need them: once deleted (after the holding period) they are gone.".to_owned();
     }
-    "Unknown: no app claims it and no rule describes it. Rhizome treats unknown things as Don't touch; look inside first.".to_owned()
+    "Unknown: no app claims it and no rule describes it. Rhizome leaves unknown things alone (Leave it); look inside first.".to_owned()
 }
 
 fn moving(ins: &Inspector, i: u32, owner: Option<&OwnerAnswer>, project: Option<&str>) -> String {

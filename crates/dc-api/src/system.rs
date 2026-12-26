@@ -28,6 +28,20 @@ pub fn protected_list() -> ProtectedList {
     list
 }
 
+/// Is `path` a full path on a drive of this PC? Never a server (`\\server\share`) or a device:
+/// only looking at one makes Windows sign in there. The desktop app asks this before it looks at
+/// any path its page names, which can come from a scan file someone else made (D163).
+#[must_use]
+pub fn is_on_a_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    let slash = |k: usize| matches!(b.get(k), Some(b'\\' | b'/'));
+    if cfg!(windows) {
+        b.first().is_some_and(u8::is_ascii_alphabetic) && b.get(1) == Some(&b':') && slash(2)
+    } else {
+        slash(0) && !slash(1)
+    }
+}
+
 /// Installed apps from the Windows registry (read-only). With `read_usage`, also Windows' record
 /// of started programs (for "last used"). `None` on other systems.
 #[must_use]
@@ -113,5 +127,27 @@ pub fn background_programs() -> Vec<(String, String)> {
     #[cfg(not(windows))]
     {
         Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(windows)]
+    fn only_drives_of_this_pc_are_looked_at() {
+        for here in [r"C:\", r"d:\Games\x", "C:/Users/me"] {
+            assert!(super::is_on_a_drive(here), "{here}");
+        }
+        for away in [
+            r"\\server\share\x",
+            "//server/share/x",
+            r"\\?\UNC\server\share",
+            r"\\.\pipe\x",
+            "C:x",
+            "x",
+            "",
+        ] {
+            assert!(!super::is_on_a_drive(away), "{away}");
+        }
     }
 }

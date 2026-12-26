@@ -6,10 +6,10 @@ import { ago } from "../core/inventory";
 import { viewKind } from "../core/view";
 import { FLAG, KIND, type Mark, type RiskId } from "../core/format";
 import type { Tree } from "../core/tree";
-import { count, date, human } from "../core/util";
+import { count, counted, date, human } from "../core/util";
 import { groupLook, lookOf, SHAPE_NAMES, type ColorMode, type Look, type Shape } from "../graph/encode";
 import { mix, type Palette } from "../graph/style";
-import { clear, h } from "./dom";
+import { clear, dateOr, h } from "./dom";
 import { pickBox, type PickHandlers } from "./explorer";
 import { shapeIcon } from "./icons";
 
@@ -44,7 +44,8 @@ export interface PanelActions {
 export type FindingFilter = "offered" | "shown" | "refused";
 
 export const CATEGORY_LABELS = ["Video", "Pictures", "Audio", "Archives", "Code", "Documents", "Game files", "Installers", "Programs", "Temporary", "Other"];
-export const RISK_LABELS: Record<RiskId, string> = { safe: "Safe", probably_safe: "Probably safe", dont_touch: "Don't touch" };
+/** The same three words on every screen (D152): Files, Free up space, the map key, app pages, the review. */
+export const RISK_LABELS: Record<RiskId, string> = { safe: "Can go", probably_safe: "Look first", dont_touch: "Leave it" };
 
 /** The look a mark gives (for icons next to findings). */
 function markLook(m: Mark, p: Palette): Look {
@@ -91,16 +92,16 @@ export function renderFindings(el: HTMLElement, tree: Tree, p: Palette, filter: 
   };
   const sum = (l: { m: Mark }[]): number => l.reduce((a, x) => a + x.m.bytes, 0);
   const tabs = h("div", { class: "subtabs", attrs: { role: "tablist" } });
-  for (const [f, label] of [["offered", "Can go"], ["shown", "Look only"], ["refused", "Kept"]] as [FindingFilter, string][]) {
+  for (const [f, label] of [["offered", "Offered"], ["shown", "Not offered"], ["refused", "Kept"]] as [FindingFilter, string][]) {
     const l = groups[f];
     tabs.append(h("button", { class: filter === f ? "on" : "", onclick: () => setFilter(f), attrs: { role: "tab", "aria-selected": String(filter === f) } },
-      h("span", { class: "t" }, label), h("span", { class: "n" }, f === "refused" ? `${count(l.length)} folders` : `${human(sum(l))} in ${count(l.length)}`)));
+      h("span", { class: "t" }, label), h("span", { class: "n" }, f === "refused" ? counted(l.length, "place") : `${human(sum(l))} in ${count(l.length)}`)));
   }
   el.append(tabs);
   el.append(h("p", { class: "quiet" },
     filter === "offered" ? "Things apps make again by themselves, with the reasons. Nothing is removed until you tick it and confirm, and you can put it back." :
       filter === "shown" ? "Found, but not offered: the reasons are weak, or it may hold your files or installed games." :
-        "Looked like clutter, but kept: something inside or where it really is makes it unsafe."));
+        "Looked like clutter, but kept: what it is, what is inside it or where it really is makes it unsafe."));
   const list = groups[filter].slice().sort((a, b) => b.m.bytes - a.m.bytes || a.idx - b.idx);
   if (list.length === 0) {
     el.append(h("p", { class: "quiet" }, "Nothing here."));
@@ -149,7 +150,9 @@ export function renderDetails(el: HTMLElement, tree: Tree, p: Palette, mode: Col
   const owner = tree.owner[i];
   const mi = tree.mark[i];
   const x = i !== 0 && i !== rootNode ? explain(tree, i) : null;
-  el.append(h("div", { class: "big" }, human(tree.agg[i])));
+  el.append(h("div", { class: "big" }, human(tree.agg[i])),
+    // Why File Explorer can show another number (F18): one line, where the number is.
+    h("p", { class: "quiet sizewhy" }, "Space it takes on the disk. File Explorer may show another size: compressed files take less, and a file with two names counts once here."));
 
   // The simple facts first: where, when last used, what it is, and whether it can go.
   const now = act.now?.() ?? Date.now() / 1000;
@@ -157,7 +160,7 @@ export function renderDetails(el: HTMLElement, tree: Tree, p: Palette, mode: Col
   const simple = h("dl", { class: "simple" },
     h("dt", {}, "Where"), h("dd", { class: "path" }, i === 0 ? `${tree.childCount[0]} scanned location(s)` : tree.path(i)),
     used ? h("dt", {}, "Last used") : h("dt", {}, isDir ? "Last changed" : "Changed"),
-    used ? h("dd", {}, `${ago(used, now)} (${tree.owners[owner].name})`) : h("dd", {}, ago(isDir ? tree.newest[i] : tree.mtime[i], now)),
+    used ? h("dd", {}, `${ago(used, now)} (${tree.owners[owner].name})`) : h("dd", {}, dateOr(isDir ? tree.newest[i] : tree.mtime[i], ago(isDir ? tree.newest[i] : tree.mtime[i], now))),
     owner >= 0 ? h("dt", {}, "Belongs to") : null, owner >= 0 ? h("dd", {}, tree.owners[owner].name) : null,
     x ? h("dt", {}, "What it is") : null, x ? h("dd", {}, x.what) : null);
   el.append(simple);
@@ -197,7 +200,7 @@ export function renderDetails(el: HTMLElement, tree: Tree, p: Palette, mode: Col
     h("dt", {}, "Path"), h("dd", { class: "path" }, i === 0 ? `${tree.childCount[0]} scanned location(s)` : tree.path(i)),
     h("dt", {}, "Kind"), h("dd", {}, SHAPE_NAMES[look.shape].split(" (")[0] + (!isDir && tree.cat[i] >= 0 ? `, ${CATEGORY_LABELS[tree.cat[i]]?.toLowerCase() ?? "other"}` : "")),
     isDir ? h("dt", {}, "Inside") : null, isDir ? h("dd", {}, `${count(tree.files[i])} files in ${count(tree.childCount[i])} items`) : null,
-    h("dt", {}, isDir ? "Newest change" : "Changed"), h("dd", {}, date(isDir ? tree.newest[i] : tree.mtime[i])),
+    h("dt", {}, isDir ? "Newest change" : "Changed"), h("dd", {}, dateOr(isDir ? tree.newest[i] : tree.mtime[i], date(isDir ? tree.newest[i] : tree.mtime[i]))),
     h("dt", {}, "Belongs to"), h("dd", {}, owner >= 0 ? `${tree.owners[owner].name}${tree.owners[owner].publisher ? `, ${tree.owners[owner].publisher}` : ""}` : "No app claims it"),
     notes.length ? h("dt", {}, "Notes") : null, notes.length ? h("dd", {}, notes.join("; ")) : null,
   );
@@ -213,7 +216,7 @@ export function renderDetails(el: HTMLElement, tree: Tree, p: Palette, mode: Col
     if (x.how) box.append(h("h4", {}, "To free the space"), h("p", {}, x.how));
     if (x.clues?.length) {
       box.append(h("h4", {}, "Clues"), h("ul", {}, ...x.clues.map((c) => h("li", {}, c))));
-      const ask = h("button", { title: "Copies a question with these clues (your user name hidden) to paste into your AI" }, "Copy a question for my AI");
+      const ask = h("button", { title: "Copies a question with these clues (your user folder's name hidden) to paste into your AI" }, "Copy a question for my AI");
       ask.addEventListener("click", () => {
         void navigator.clipboard?.writeText(askText(tree, i)).then(() => (ask.textContent = "Copied: paste it into your AI"), () => (ask.textContent = "Could not copy"));
       });
@@ -251,7 +254,7 @@ export function renderDetails(el: HTMLElement, tree: Tree, p: Palette, mode: Col
       here ? null : h("div", { class: "quiet" }, "Because it is inside ", h("button", { class: "linkish", onclick: () => act.reveal(m.node) }, tree.path(m.node))),
       evidenceList(m),
       m.detail ? h("p", { class: "quiet" }, m.detail) : null,
-      h("p", { class: "v-note" }, m.offered ? "It can go. Look at it before you remove it." : m.source === "refused" ? "Kept: never offered for removing." : "Look only: never offered for removing."),
+      h("p", { class: "v-note" }, m.offered ? "It can go. Look at it before you remove it." : m.source === "refused" ? "Kept: never offered for removing." : "Not offered: Rhizome shows it, but never offers to remove it."),
     ));
   } else if (i !== rootNode && i !== 0) {
     el.append(h("section", { class: "verdict v-none" }, h("div", { class: "v-top" }, h("b", {}, "Not checked")), h("p", { class: "quiet" }, "No rule or leftover check says anything about this. Unknown means hands off.")));
@@ -399,9 +402,9 @@ export function renderKey(el: HTMLElement, p: Palette, mode: ColorMode, cats: st
   const folder = { color: p.folder, ringColor: mix(p.folder, p.text, 0.35), ringSize: 0.16, gapColor: p.bg, gapSize: 0 };
   if (mode === "risk") {
     el.append(
-      item({ color: p.risk.safe, ringColor: mix(p.risk.safe, p.text, 0.35), ringSize: 0.16, gapColor: p.bg, gapSize: 0 }, "Safe"),
-      item({ color: p.folder, ringColor: p.risk.probably_safe, ringSize: 0.3, gapColor: p.bg, gapSize: 0.14 }, "Probably safe"),
-      item({ color: p.risk.dont_touch, ringColor: p.risk.dont_touch, ringSize: 0.3, gapColor: p.bg, gapSize: 0.2 }, "Don't touch"),
+      item({ color: p.risk.safe, ringColor: mix(p.risk.safe, p.text, 0.35), ringSize: 0.16, gapColor: p.bg, gapSize: 0 }, RISK_LABELS.safe),
+      item({ color: p.folder, ringColor: p.risk.probably_safe, ringSize: 0.3, gapColor: p.bg, gapSize: 0.14 }, RISK_LABELS.probably_safe),
+      item({ color: p.risk.dont_touch, ringColor: p.risk.dont_touch, ringSize: 0.3, gapColor: p.bg, gapSize: 0.2 }, RISK_LABELS.dont_touch),
       item(folder, "Folder"),
       item({ color: p.bg, ringColor: p.folder, ringSize: 0.22, gapColor: p.bg, gapSize: 0 }, "Open folder"),
       item({ color: p.file, ringColor: p.file, ringSize: 0, gapColor: p.bg, gapSize: 0 }, "File"),

@@ -20,6 +20,13 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return el;
 }
 
+/** A date, or a quiet dash with the reason when Windows gave none ("unknown" read like an error, F21). */
+export function dateOr(secs: number, text: string): HTMLElement {
+  if (secs) return h("span", {}, text);
+  return h("span", { class: "nodate", title: NO_DATE, attrs: { role: "img", "aria-label": NO_DATE } }, "\u2014");
+}
+const NO_DATE = "No date Windows could give";
+
 export function byId<T extends HTMLElement = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`missing #${id}`);

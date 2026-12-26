@@ -9,14 +9,19 @@ DiskCleaner inspects entire disks and advises on deletion, so safety rules come 
    cleanup is emptied, only inside a holding folder. The desktop app includes it since the
    owner's tests on a real PC (D135); the `dc` command line and the AI connection never do. On Windows a
    move opens the item first and checks its real location, never replaces anything and never
-   copies between drives (`dc-quarantine/src/win.rs`, the crate's only `unsafe`, D119).
+   copies between drives (`dc-quarantine/src/win.rs`, the crate's only `unsafe`, D119). Nothing
+   goes into a holding folder that another user of the PC made or could change (D163). Drives that
+   keep no permissions (FAT and exFAT, such as most USB sticks) are the exception: there anyone who
+   can use the drive can open what is held.
 2. **No destructive APIs outside `dc-quarantine`.** A Clippy `disallowed-methods` rule fails the
    build if `remove_file`, `remove_dir`, `remove_dir_all` or `rename` appear.
 3. **Default-deny.** Anything unclassified is `DontTouch`.
 4. **Risk can only go up.** `Safe < ProbablySafe < DontTouch`; the final risk is the maximum of
    the rule's and the advisor's. The AI advisor can only make a result more cautious.
 5. **Protected Windows paths are compiled in** and cannot be overridden by rule packs.
-6. **Metadata only to AI**, opt-in, off by default, with a preview of the exact payload.
+6. **Metadata only to AI**, opt-in, off by default: names, places, sizes and dates, never what is
+   inside files. Your own AI app asks, Rhizome answers and logs every question. There is no built-in
+   AI advisor yet; one would have to show the exact payload before sending it.
 7. **Links are never followed** (junctions, symlinks, reparse points).
 8. **Tests never touch real user data**; they use temporary directories or generated fixtures.
 9. **Fail closed.** Any error or ambiguity produces the more cautious result.

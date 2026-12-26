@@ -24,9 +24,29 @@ const KIND_TEXT: Record<NetNode["kind"], string> = {
   probably_safe: "probably safe to clear",
 };
 
-/** Shorten a label for the drawing. */
-function short(text: string, max = 18): string {
-  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+/** A label split into lines of at most `max` characters (at spaces, or inside a long word), so
+ * every name in the drawing can be read in full (D151). */
+export function labelLines(text: string, max = 18): string[] {
+  const out: string[] = [];
+  let cur = "";
+  for (let word of text.trim().split(/\s+/)) {
+    while (word.length > max) {
+      if (cur) {
+        out.push(cur);
+        cur = "";
+      }
+      out.push(word.slice(0, max));
+      word = word.slice(max);
+    }
+    if (!cur) cur = word;
+    else if (cur.length + 1 + word.length <= max) cur += ` ${word}`;
+    else {
+      out.push(cur);
+      cur = word;
+    }
+  }
+  if (cur) out.push(cur);
+  return out.length ? out : [""];
 }
 
 export function appNetwork(nodes: NetNode[], icon: string | undefined, open: (node: number) => void): SVGSVGElement {
@@ -53,9 +73,16 @@ export function appNetwork(nodes: NetNode[], icon: string | undefined, open: (no
     // Labels below each circle; above it for the outer circles in the top half, so they do not
     // run into their line.
     const above = d.from > 0 && d.y < NET_H / 2;
-    const name = el("text", { class: "lbl", "text-anchor": "middle", y: above ? -d.r - 18 : d.r + 13 });
-    name.textContent = short(d.label);
-    const size = el("text", { class: "lbl sz", "text-anchor": "middle", y: above ? -d.r - 5 : d.r + 26 });
+    const parts = labelLines(d.label);
+    // Lines are placed in em, so they keep their distance at every text size (D160).
+    const more = parts.length - 1;
+    const name = el("text", { class: "lbl", "text-anchor": "middle", y: above ? -d.r : d.r });
+    parts.forEach((line, k) => {
+      const span = el("tspan", { x: 0, dy: `${k > 0 ? 1.1 : above ? -1.5 - more * 1.1 : 1.1}em` });
+      span.textContent = line;
+      name.append(span);
+    });
+    const size = el("text", { class: "lbl sz", "text-anchor": "middle", y: above ? -d.r : d.r, dy: `${above ? -0.4 : 2.2 + more * 1.1}em` });
     size.textContent = human(d.bytes);
     g.append(name, size);
     if (d.node >= 0) {

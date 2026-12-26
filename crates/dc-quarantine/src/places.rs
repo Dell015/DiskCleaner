@@ -115,6 +115,10 @@ impl Guard for ProtectedGuard {
     fn refuse_inside(&self, path: &Path) -> Option<String> {
         let text = path.to_string_lossy();
         let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
+        // A game's saved progress goes with no folder (D163).
+        if let Some(why) = dc_protected::game_saves(text) {
+            return Some(why.to_owned());
+        }
         // The text only: an empty resolver answers "not found" for every path, so nothing is
         // looked up on the disk for each of up to 100,000 entries.
         let verdict = self.list.check(text, &FakeResolver::new());
@@ -166,6 +170,12 @@ mod tests {
             r"\\?\C:\Users\me\Downloads\old-stuff\project\.GIT\config",
             r"D:\Leftovers\Docker\wsl\data\ext4.vhdx",
             r"D:\Leftovers\vm\disk.VMDK",
+            r"D:\Leftovers\mail\archive.PST",
+            r"D:\Leftovers\keys\all.kdbx",
+            r"D:\Leftovers\keys\old.KDB",
+            r"D:\Leftovers\keys\mine.psafe3",
+            r"D:\Leftovers\vm\checkpoint.avhdx",
+            r"D:\Leftovers\Game\SaveGames",
         ] {
             assert!(g.refuse_inside(Path::new(inside)).is_some(), "{inside}");
         }
@@ -199,5 +209,24 @@ mod tests {
         assert!(g
             .refuse(Path::new(r"C:\Users\me\Downloads\a.zip"))
             .is_none());
+    }
+
+    #[test]
+    fn synced_folders_and_saves_are_refused_even_if_something_asks_for_them() {
+        // F06 and F07: the engine says no by itself, whatever the scan or the page said.
+        let g = ProtectedGuard::default();
+        for path in [
+            r"C:\Users\me\Dropbox\a.jpg",
+            r"\\?\C:\Users\me\iCloudDrive\a.jpg",
+            r"C:\Users\me\My Drive",
+            r"D:\old\me@example.com.ost",
+        ] {
+            assert!(g.refuse(Path::new(path)).is_some(), "{path}");
+        }
+        for path in [r"C:\Users\me\Saved Games\x", r"\\?\D:\Games\Old\saves"] {
+            assert!(g.refuse_own(Path::new(path)).is_some(), "{path}");
+        }
+        let box_folder = Path::new(r"C:\Users\me\Downloads\box");
+        assert!(g.refuse(box_folder).is_none() && g.refuse_own(box_folder).is_none());
     }
 }

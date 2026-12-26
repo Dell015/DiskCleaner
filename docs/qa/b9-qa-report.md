@@ -1,6 +1,6 @@
 # QA report: B9 "Removing safely"
 
-Date: 2026-11-15. Reviewed at commit `91a5f50` (main), in a fresh working copy on Linux.
+Date: 2026-11-15. Reviewed at commit `f0c2997` (main), in a fresh working copy on Linux.
 Scope: `dc-quarantine` (engine, ops, win, journal, check, places, tests), `dc-api::cleanup`,
 `apps/desktop/src/core/cleanup.ts`, `dc-protected::own`, `rules/junk/builtin.toml` (168 rules),
 the `cleaning` module in `apps/desktop/src-tauri/src/main.rs`, the removal screens in
@@ -147,7 +147,7 @@ fixes below, "yes, with the Windows checks in the last section".
 
 ## What was checked and found correct
 
-- **Baseline (fresh clone of `91a5f50`, Linux, Rust 1.97):** `cargo fmt --all --check` clean;
+- **Baseline (fresh clone of `f0c2997`, Linux, Rust 1.97):** `cargo fmt --all --check` clean;
   `cargo clippy --workspace --all-targets -- -D warnings` clean (after installing GTK/WebKit dev
   packages for Tauri); `cargo clippy -p dc-quarantine --features destructive-actions` clean;
   `cargo clippy -p dc-desktop --features cleaning` clean; `cargo test --workspace` all green;

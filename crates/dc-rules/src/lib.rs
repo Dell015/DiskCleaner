@@ -17,7 +17,7 @@ mod validate;
 
 pub use candidates::{
     child_lists, explain, find_candidates, find_candidates_split, folder_blocker, verify, Blocked,
-    Candidate, Candidates, Explanation, Sizes, Work,
+    Candidate, Candidates, Explanation, Kept, Sizes, Work,
 };
 pub use classify::{Classification, Classifier, NodeFacts};
 pub use pack::{parse as parse_pack, CompiledRule, Problem, Rule, RulePack, RuleScope};

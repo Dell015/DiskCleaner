@@ -31,6 +31,38 @@ pub type Row = (&'static str, Scope, &'static str, &'static str);
 
 use Scope::{AnyDepth, SelfOnly, Subtree};
 
+const VIRTUAL_COMPUTER: &str =
+    "virtual disk (removing it removes that whole computer and its files)";
+
+/// A synced folder where its app puts it: in the user's folder.
+macro_rules! in_home {
+    ($name:literal, $app:literal) => {
+        synced!(r"*:\users\*\", $name, $app)
+    };
+}
+
+/// A synced folder where people often move it to: the top of a drive.
+macro_rules! on_drive {
+    ($name:literal, $app:literal) => {
+        synced!(r"*:\", $name, $app)
+    };
+}
+
+macro_rules! synced {
+    ($place:literal, $name:literal, $app:literal) => {
+        (
+            concat!($place, $name),
+            Subtree,
+            "synced_folder",
+            concat!(
+                "your ",
+                $app,
+                " folder (removing something here also deletes it on all your devices)"
+            ),
+        )
+    };
+}
+
 /// The compiled-in list. Adding a row can only protect more.
 pub const BUILTIN: &[Row] = &[
     // Windows itself (includes WinSxS, System32, DriverStore, Installer, servicing).
@@ -177,6 +209,91 @@ pub const BUILTIN: &[Row] = &[
         "user_data",
         "OneDrive (deleting syncs the deletion to the cloud)",
     ),
+    on_drive!("onedrive*", "OneDrive"),
+    // The other sync apps, by the folder names they use: a file removed there is deleted on every
+    // device (F06). Exact names, so that `Toolbox` or `dropbox-api` is not caught. Names many
+    // people also use for other things (`Box`, `Sync`) count only in the user's folder, where the
+    // app puts them. A synced folder somewhere else is not recognised.
+    in_home!("dropbox", "Dropbox"),
+    on_drive!("dropbox", "Dropbox"),
+    in_home!("dropbox (*)", "Dropbox"),
+    on_drive!("dropbox (*)", "Dropbox"),
+    in_home!("* dropbox", "Dropbox"),
+    on_drive!("* dropbox", "Dropbox"),
+    in_home!("my drive", "Google Drive"),
+    on_drive!("my drive", "Google Drive"),
+    in_home!("my drive (*)", "Google Drive"),
+    on_drive!("my drive (*)", "Google Drive"),
+    in_home!("google drive", "Google Drive"),
+    on_drive!("google drive", "Google Drive"),
+    in_home!("google drive (*)", "Google Drive"),
+    on_drive!("google drive (*)", "Google Drive"),
+    on_drive!("shared drives", "Google Drive"),
+    in_home!("mi unidad*", "Google Drive"),
+    on_drive!("mi unidad*", "Google Drive"),
+    in_home!("mon drive*", "Google Drive"),
+    on_drive!("mon drive*", "Google Drive"),
+    in_home!("meine ablage*", "Google Drive"),
+    on_drive!("meine ablage*", "Google Drive"),
+    in_home!("meu drive*", "Google Drive"),
+    on_drive!("meu drive*", "Google Drive"),
+    in_home!("il mio drive*", "Google Drive"),
+    on_drive!("il mio drive*", "Google Drive"),
+    in_home!("mijn drive*", "Google Drive"),
+    on_drive!("mijn drive*", "Google Drive"),
+    in_home!("マイドライブ*", "Google Drive"),
+    on_drive!("マイドライブ*", "Google Drive"),
+    in_home!("내 드라이브*", "Google Drive"),
+    on_drive!("내 드라이브*", "Google Drive"),
+    in_home!("我的云端硬盘*", "Google Drive"),
+    on_drive!("我的云端硬盘*", "Google Drive"),
+    in_home!("我的雲端硬碟*", "Google Drive"),
+    on_drive!("我的雲端硬碟*", "Google Drive"),
+    in_home!("icloud*drive", "iCloud"),
+    on_drive!("icloud*drive", "iCloud"),
+    in_home!("icloud*photos", "iCloud"),
+    on_drive!("icloud*photos", "iCloud"),
+    in_home!("box", "Box"),
+    in_home!("box sync", "Box"),
+    on_drive!("box sync", "Box"),
+    in_home!("mega", "MEGA"),
+    on_drive!("mega", "MEGA"),
+    in_home!("megasync", "MEGA"),
+    on_drive!("megasync", "MEGA"),
+    in_home!("pcloud*drive", "pCloud"),
+    on_drive!("pcloud*drive", "pCloud"),
+    in_home!("pcloud*sync", "pCloud"),
+    on_drive!("pcloud*sync", "pCloud"),
+    in_home!("nextcloud", "Nextcloud"),
+    on_drive!("nextcloud", "Nextcloud"),
+    in_home!("owncloud", "ownCloud"),
+    on_drive!("owncloud", "ownCloud"),
+    in_home!("proton drive", "Proton Drive"),
+    on_drive!("proton drive", "Proton Drive"),
+    in_home!("synologydrive", "Synology Drive"),
+    on_drive!("synologydrive", "Synology Drive"),
+    in_home!("yandexdisk", "Yandex Disk"),
+    on_drive!("yandexdisk", "Yandex Disk"),
+    in_home!("yandex.disk", "Yandex Disk"),
+    on_drive!("yandex.disk", "Yandex Disk"),
+    in_home!("creative cloud files*", "Creative Cloud"),
+    on_drive!("creative cloud files*", "Creative Cloud"),
+    in_home!("resilio sync", "Resilio Sync"),
+    on_drive!("resilio sync", "Resilio Sync"),
+    in_home!("sync", "Sync (Sync.com, Syncthing)"),
+    // Where these apps keep changes that are not uploaded yet.
+    (
+        r"*:\users\*\appdata\local\google\drivefs",
+        Subtree,
+        "synced_folder",
+        "Google Drive's own copy (it can hold files that are not uploaded yet)",
+    ),
+    (
+        r"*:\users\*\appdata\local\pcloud",
+        Subtree,
+        "synced_folder",
+        "pCloud's own copy (it can hold files that are not uploaded yet)",
+    ),
     // Containers and virtual machines: one file holds a whole system.
     (
         r"*:\users\*\appdata\local\docker",
@@ -202,9 +319,42 @@ pub const BUILTIN: &[Row] = &[
         "virtual_disk",
         "virtual disk (holds a whole machine, WSL distro or Docker data)",
     ),
-    (r"*.vmdk", AnyDepth, "virtual_disk", "virtual disk"),
-    (r"*.vdi", AnyDepth, "virtual_disk", "virtual disk"),
-    (r"*.qcow2", AnyDepth, "virtual_disk", "virtual disk"),
+    (r"*.avhd", AnyDepth, "virtual_disk", VIRTUAL_COMPUTER),
+    (r"*.avhdx", AnyDepth, "virtual_disk", VIRTUAL_COMPUTER),
+    (r"*.vmdk", AnyDepth, "virtual_disk", VIRTUAL_COMPUTER),
+    (r"*.vdi", AnyDepth, "virtual_disk", VIRTUAL_COMPUTER),
+    (r"*.qcow2", AnyDepth, "virtual_disk", VIRTUAL_COMPUTER),
+    // One file that holds all of a person's mail or passwords (F07).
+    (
+        r"*.pst",
+        AnyDepth,
+        "mailbox",
+        "Outlook's mailbox (removing it removes your email)",
+    ),
+    (
+        r"*.ost",
+        AnyDepth,
+        "mailbox",
+        "Outlook's copy of your mailbox (removing it removes email that is only on this PC)",
+    ),
+    (
+        r"*.kdbx",
+        AnyDepth,
+        "password_vault",
+        "your password safe (removing it removes your saved passwords)",
+    ),
+    (
+        r"*.kdb",
+        AnyDepth,
+        "password_vault",
+        "your password safe (removing it removes your saved passwords)",
+    ),
+    (
+        r"*.psafe3",
+        AnyDepth,
+        "password_vault",
+        "your password safe (removing it removes your saved passwords)",
+    ),
     // Version control, anywhere.
     (
         r".git",

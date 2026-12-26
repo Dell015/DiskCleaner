@@ -77,7 +77,8 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   const pc = b.dir(-1, "This PC", 0);
   const c = b.dir(pc, "C:\\", 0);
 
-  // Windows: many small system files, one big update cache.
+  // Windows: many small system files, one big update cache. Nothing in it is offered: the real
+  // app protects the whole Windows folder (dc-protected/src/list.rs; checked in refused.test.ts).
   const win = b.dir(c, "Windows", 5, 8);
   b.owner(win, "Windows", "windows");
   const sys32 = b.dir(win, "System32", 5, 8);
@@ -92,10 +93,8 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   const sd = b.dir(win, "SoftwareDistribution", 3);
   const sdd = b.dir(sd, "Download", 3);
   for (let i = 0; i < n(6); i++) b.files(b.dir(sdd, `${(r() * 1e16).toString(16)}`, 20), 15, CAT.other, 30_000_000, 20, 1.5);
-  b.mark(sdd, { risk: "probably_safe", source: "rule", title: "Windows Update downloads", reason: "update_cache", detail: "rule windows_update_download", evidence: [], offered: true });
   const wtemp = b.dir(win, "Temp", 2);
   b.files(wtemp, n(400), CAT.temp, 80_000, 10, 2);
-  b.mark(wtemp, { risk: "safe", source: "rule", title: "Windows temporary files", reason: "temp", detail: "rule windows_temp", evidence: [], offered: true });
   const inst = b.dir(win, "Installer", 100, 16);
   b.files(inst, n(120), CAT.installer, 25_000_000, 400, 1.3);
   b.files(b.dir(win, "Fonts", 400), n(300), CAT.other, 300_000, 900);
@@ -161,7 +160,7 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   for (let i = 0; i < n(80); i++) b.files(b.dir(pc2, `{${(r() * 1e16).toString(16)}}`, 200), 1 + Math.floor(r() * 3), CAT.installer, 8_000_000, 300);
   const any = b.dir(pd, "AnyDesk", 700);
   b.files(any, 12, CAT.other, 20_000, 700);
-  b.mark(any, { risk: "probably_safe", source: "leftover", title: "AnyDesk: known app, not installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like AnyDesk, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
+  b.mark(any, { risk: "probably_safe", source: "leftover", title: "Left behind by AnyDesk, which is no longer installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like AnyDesk, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
   const nortonPd = b.dir(pd, "Norton", 600);
   b.files(b.dir(nortonPd, "Antivirus", 600), n(60), CAT.other, 1_500_000, 600);
   b.mark(nortonPd, { risk: "dont_touch", source: "refused", title: "Refused (leftover)", reason: "leftover_known_app_removed", detail: "it contains a file with more than one name (a hard link)", evidence: [], offered: false });
@@ -180,7 +179,7 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   const temp = b.dir(local, "Temp", 0);
   b.files(temp, n(2000), CAT.temp, 60_000, 30, 2);
   for (let i = 0; i < n(40); i++) b.files(b.dir(temp, `tmp${i.toString(36)}`, 40), 3 + Math.floor(r() * 20), CAT.temp, 200_000, 40, 2);
-  b.mark(temp, { risk: "safe", source: "rule", title: "Your temporary files", reason: "temp", detail: "rule user_temp", evidence: [], offered: true });
+  b.mark(temp, { risk: "safe", source: "rule", title: "Your temporary files", reason: "temp_files", detail: "rule user_temp", evidence: [], offered: true });
   const chrome = b.dir(b.dir(local, "Google", 1), "Chrome", 1);
   b.owner(chrome, "Google Chrome", "app", "Google LLC");
   const ud = b.dir(b.dir(chrome, "User Data", 1), "Default", 1);
@@ -203,7 +202,7 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
   }
   const avast = b.dir(local, "Avast Software", 800);
   b.files(avast, 6, CAT.other, 10_000, 800);
-  b.mark(avast, { risk: "probably_safe", source: "leftover", title: "Avast: known app, not installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like Avast, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
+  b.mark(avast, { risk: "probably_safe", source: "leftover", title: "Left behind by Avast, which is no longer installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like Avast, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
   const crash = b.dir(local, "CrashDumps", 100);
   b.files(crash, n(12), CAT.other, 400_000_000, 100);
   b.mark(crash, { risk: "probably_safe", source: "rule", title: "Crash dumps", reason: "crash_dumps", detail: "rule crash_dumps", evidence: [], offered: true });
@@ -217,10 +216,10 @@ export function makeDemo(target = 150_000, seed = 42, now = 1_762_000_000): View
 
   const norton = b.dir(roaming, "Norton", 700);
   b.files(b.dir(norton, "logs", 700), n(30), CAT.other, 200_000, 700);
-  b.mark(norton, { risk: "probably_safe", source: "leftover", title: "Norton: known app, not installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like Norton, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
+  b.mark(norton, { risk: "probably_safe", source: "leftover", title: "Left behind by Norton, which is no longer installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like Norton, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
   const nortonLow = b.dir(low, "Norton", 700);
   b.files(nortonLow, n(10), CAT.other, 250_000, 700);
-  b.mark(nortonLow, { risk: "probably_safe", source: "leftover", title: "Norton: known app, not installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like Norton, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
+  b.mark(nortonLow, { risk: "probably_safe", source: "leftover", title: "Left behind by Norton, which is no longer installed", reason: "leftover_known_app_removed", detail: "Folder of a well-known app that is no longer installed", confidence: "high", evidence: [{ points: 60, text: "named like Norton, which is not installed any more" }, { points: 30, text: "nothing inside was changed for a year or more" }], offered: true });
   const code = b.dir(roaming, "Code", 2);
   b.owner(code, "Visual Studio Code", "app", "Microsoft");
   b.files(b.dir(code, "CachedData", 5), n(300), CAT.other, 200_000, 20);

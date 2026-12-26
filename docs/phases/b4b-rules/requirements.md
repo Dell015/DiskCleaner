@@ -17,7 +17,7 @@ Source: `SAFETY.md` rules 3, 4, 5, 9; `NOTES.md` N19; `DECISIONS.md` D40, D54. S
 | Q6 | Which kinds of things may be `Safe`? | Only things that regenerate by themselves: temp files, caches (browser, shader, thumbnails, package-manager download caches), crash dumps, logs older than N days. |
 | Q7 | Windows-internal junk (Windows\Temp, WinSxS, SoftwareDistribution) | **Stays protected.** We point to Windows' own tools (Storage Sense / Disk Cleanup) instead of touching them. |
 | Q8 | Upgrade leftovers (`Windows.old`, `$WINDOWS.~BT`) | `ProbablySafe`, never `Safe`, with a clear warning. Needs a narrow, reviewed change in `dc-protected` (D54), not a pack override. |
-| Q9 | Age conditions | Rules may require files to be older than N days (default for caches: 7). Age uses the last-modified time in the scan. |
+| Q9 | Age conditions | Rules may require files to be older than N days (default for caches: 7). Age uses the last-modified time in the scan, or the creation time when that is later (D165). |
 | Q10 | Output | `dc classify scan.json` (candidates by size, totals per risk), `--explain PATH`, `dc rules --list`, `dc rules --check FILE`. All read-only. |
 | Q11 | TOML library | The `toml` crate with `serde`, version pinned, checked by `cargo-deny`; unknown fields are errors. |
 

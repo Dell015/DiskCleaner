@@ -785,12 +785,15 @@ impl<'a> Mover<'a> {
         let dir = root.join(format!("move-{id}"));
         let to = dir.join(label);
         let result = (|| -> Result<(), String> {
-            self.e
-                .safe_dir(&dir, "its holding folder is a link; nothing was deleted")?;
-            if let Err(e) = self.ops.protect_dir(&root) {
-                self.e
-                    .log("note", &root, 0, &format!("could not protect: {e}"));
-            }
+            // Private first: a folder made before that would keep the drive's open permissions.
+            let linked = "its holding folder is a link; nothing was deleted";
+            self.e.safe_dir(&root, linked)?;
+            self.ops.protect_dir(&root).map_err(|e| {
+                format!(
+                    "its holding folder cannot be made private to you ({e}); nothing was deleted"
+                )
+            })?;
+            self.e.safe_dir(&dir, linked)?;
             let _ = self
                 .ops
                 .append_line(&self.e.roots_file(), &root.to_string_lossy());
@@ -896,12 +899,13 @@ impl<'a> Mover<'a> {
             .ok_or("the new place has no folder above it")?;
         let partial = dest_parent.join(format!(".rhizome-moving-{id}"));
         // Folders that must exist first (each checked to be a real folder, never a link).
-        self.e
-            .safe_dir(&hold_dir, "its holding folder is a link; nothing was moved")?;
-        if let Err(e) = self.ops.protect_dir(&hold_root) {
-            self.e
-                .log("note", &hold_root, 0, &format!("could not protect: {e}"));
-        }
+        // The holding folder is made private before anything is made in it.
+        let linked = "its holding folder is a link; nothing was moved";
+        self.e.safe_dir(&hold_root, linked)?;
+        self.ops.protect_dir(&hold_root).map_err(|e| {
+            format!("its holding folder cannot be made private to you ({e}); nothing was moved")
+        })?;
+        self.e.safe_dir(&hold_dir, linked)?;
         self.ops
             .append_line(&self.e.roots_file(), &hold_root.to_string_lossy())
             .map_err(|e| format!("Rhizome's data folder cannot be used: {}", plain(&e)))?;

@@ -231,6 +231,15 @@ pub struct Node {
 }
 
 impl Node {
+    /// Since when this file is here as it is: the later of its last change and the moment it was
+    /// put in this place. Unpacking or copying a file keeps its old "last changed" date, so that
+    /// date alone can say "years ago" about a file made a minute ago. `None`: not known.
+    #[must_use]
+    pub fn settled(&self) -> Option<Timestamp> {
+        self.mtime
+            .map(|changed| self.ctime.map_or(changed, |made| changed.max(made)))
+    }
+
     /// A node with neutral defaults. `id` and `parent` are set when it is added to a tree.
     #[must_use]
     pub fn new(name: impl Into<String>, kind: Kind) -> Node {

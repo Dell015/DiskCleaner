@@ -157,6 +157,8 @@ fn item(path: PathBuf, group: Group) -> Item {
         title: "test".into(),
         reason: "test".into(),
         newest_at_scan: 0,
+        older_than_days: None,
+        keep: Vec::new(),
     }
 }
 
@@ -695,6 +697,49 @@ fn a_cleanup_with_a_lost_start_time_is_never_emptied_automatically() {
     assert!(e.expired(30, far_future).is_empty());
     assert!(e.empty_expired(30, far_future).is_empty());
     assert!(w.holding.join(&out.id).join("items/1/Cache/a.bin").exists());
+}
+
+#[test]
+fn removals_in_the_same_millisecond_never_share_a_holding_folder() {
+    // Two removals by one window used to get the same name when they started in the same
+    // millisecond, and then shared a holding folder and a journal (their item numbers clashed).
+    // This is also why the test above failed now and then (N98).
+    let w = world();
+    let places = Here(w.holding.clone());
+    let e = Engine::new(w.data.clone(), &places, &NameGuard, &RealOps);
+    let many = 60;
+    for k in 0..many {
+        let p = w.disk.join(format!("Many/f{k}.bin"));
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "x").unwrap();
+    }
+    let mut ids = std::collections::BTreeSet::new();
+    for k in 0..many {
+        let out = e.remove(
+            &[item(w.disk.join(format!("Many/f{k}.bin")), Group::Safe)],
+            |_, _| {},
+        );
+        assert_eq!(out.held.len(), 1, "f{k}.bin was removed");
+        assert!(ids.insert(out.id.clone()), "{} was used twice", out.id);
+    }
+    let list = e.cleanups();
+    assert_eq!(list.len(), many, "one cleanup per removal");
+    assert!(
+        list.iter().all(|c| c.items.len() == 1),
+        "each holds only its own item"
+    );
+    for c in &list {
+        let back = e.restore(&c.id, None);
+        assert_eq!(
+            back.back.len(),
+            1,
+            "{} puts back exactly its one item",
+            c.id
+        );
+    }
+    for k in 0..many {
+        assert!(w.disk.join(format!("Many/f{k}.bin")).exists());
+    }
 }
 
 #[test]

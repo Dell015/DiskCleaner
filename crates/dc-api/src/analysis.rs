@@ -43,6 +43,11 @@ pub struct Mark {
     pub offered: bool,
     /// Size on disk.
     pub bytes: u64,
+    /// Set when only the files inside that were last changed at least this many days ago are
+    /// meant, not the whole folder (an "older than N days" rule, D157). `bytes` counts only those,
+    /// and the removal engine leaves the newer ones where they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_age_days: Option<u32>,
 }
 
 /// An app (or vendor, or Windows) that owns folders. Every installed app is listed, also one
@@ -177,6 +182,20 @@ pub fn leftover_kind_text(kind: dc_leftovers::Kind) -> &'static str {
     }
 }
 
+/// What a leftover is called in the lists, in a plain sentence where one fits.
+fn leftover_title(app: Option<&str>, kind: dc_leftovers::Kind) -> String {
+    match (app, kind) {
+        (Some(app), dc_leftovers::Kind::KnownAppRemoved) => {
+            format!("Left behind by {app}, which is no longer installed")
+        }
+        _ => format!(
+            "{}: {}",
+            app.unwrap_or("unknown app"),
+            leftover_kind_text(kind)
+        ),
+    }
+}
+
 fn refused(node: u32, reason: &str, because: &str, source: &'static str) -> Mark {
     Mark {
         node,
@@ -189,6 +208,7 @@ fn refused(node: u32, reason: &str, because: &str, source: &'static str) -> Mark
         evidence: Vec::new(),
         offered: false,
         bytes: 0,
+        min_age_days: None,
     }
 }
 
@@ -216,7 +236,19 @@ pub fn analyze(
             evidence: Vec::new(),
             offered: c.risk != Risk::DontTouch,
             bytes: c.sizes.on_disk,
+            min_age_days: classifier
+                .rules()
+                .iter()
+                .find(|r| r.rule.id == c.rule)
+                .and_then(|r| r.rule.min_age_days),
         });
+    }
+    // What must stay inside a folder offered for its old files only. "refused", so it is in no
+    // list of findings and no total; the mark is what stops it from being picked or taken along.
+    for k in &found.kept {
+        let mut mark = refused(k.node, &k.reason, &k.summary, "rule");
+        mark.title = "Stays when the old files around it are removed".to_owned();
+        out.marks.push(mark);
     }
     let mut by_path: Option<HashMap<String, u32>> = None;
     for b in &found.blocked {
@@ -271,11 +303,7 @@ pub fn analyze(
             node: c.node,
             risk: risk_id(c.risk),
             source: "leftover",
-            title: format!(
-                "{}: {}",
-                f.app.as_deref().unwrap_or("unknown app"),
-                leftover_kind_text(f.kind)
-            ),
+            title: leftover_title(f.app.as_deref(), f.kind),
             reason: c.reason.clone(),
             detail: c.summary.clone(),
             confidence: Some(match f.confidence {
@@ -293,6 +321,7 @@ pub fn analyze(
                 .collect(),
             offered: c.risk != Risk::DontTouch,
             bytes: c.sizes.on_disk,
+            min_age_days: None,
         });
     }
     for r in &left.refused {

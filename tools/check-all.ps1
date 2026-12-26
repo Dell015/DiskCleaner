@@ -17,6 +17,7 @@ Step "format"            { cargo fmt --all --check }
 Step "lint"              { cargo clippy --workspace --all-targets -- -D warnings }
 Step "lint with moving"  { cargo clippy --workspace --all-targets --features dc-desktop/moving -- -D warnings }
 Step "tests"             { cargo test --workspace }
+Step "removal lint"      { cargo clippy -p dc-quarantine --features destructive-actions --all-targets -- -D warnings }
 Step "removal tests"     { cargo test -p dc-quarantine --features destructive-actions }
 cargo deny --version *> $null
 if ($LASTEXITCODE -eq 0) { Step "dependencies" { cargo deny check } }
@@ -26,6 +27,7 @@ Step "desktop build"     { cargo build -p dc-desktop --features moving }
 
 Push-Location apps\desktop
 try {
+    Step "page packages"  { npm audit --audit-level=high }
     Step "page types"    { npm run -s check }
     Step "page tests"    { npx vitest run }
     Step "page build"    { npm run -s build }

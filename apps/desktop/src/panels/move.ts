@@ -138,8 +138,8 @@ export class MoveWindow {
       if (checked) void this.run({ ...ask, dest: input.value.trim() }, how);
     });
     const next = how.link
-      ? ["Rhizome copies it to the new folder and checks every byte.", `The old folder waits in Rhizome's holding folder, and a link takes its place, so shortcuts, updates and the uninstaller keep working.`, `You open ${ask.name} and check it works.`, "It works: the old copy is deleted and the space is free. If not: Move it back puts everything as it was."]
-      : ["Rhizome copies it to the new folder and checks every byte.", "The old folder waits in Rhizome's holding folder.", "You tell the launcher the new place (the steps are shown next), and start the game.", "It works: the old copy is deleted and the space is free. If not: Move it back puts everything as it was."];
+      ? ["Rhizome copies it to the new folder and checks every byte.", "The old folder waits with the Removed items on its drive, and a link takes its place, so shortcuts, updates and the uninstaller keep working.", `You open ${ask.name} and check it works.`, "It works: the old copy is deleted and the space is free. If not: Move it back puts everything as it was."]
+      : ["Rhizome copies it to the new folder and checks every byte.", "The old folder waits with the Removed items on its drive.", "You tell the launcher the new place (the steps are shown next), and start the game.", "It works: the old copy is deleted and the space is free. If not: Move it back puts everything as it was."];
     this.frame(`Move ${ask.name}`,
       h("p", { class: "quiet path" }, how.folder),
       h("h3", {}, "To which drive?"), drives,
@@ -155,7 +155,7 @@ export class MoveWindow {
   /** Copy, check, hold, link; then ask for the check. */
   private async run(ask: MoveAsk, how: Extract<MoveOptions["how"], { how: "move" }>): Promise<void> {
     this.busy = true;
-    const bar = h("div", { class: "mv-bar", attrs: { role: "progressbar", "aria-valuemin": "0", "aria-valuemax": "100" } }, h("span", {}));
+    const bar = h("div", { class: "mv-bar", attrs: { role: "progressbar", "aria-label": `Moving ${ask.name}`, "aria-valuemin": "0", "aria-valuemax": "100" } }, h("span", {}));
     const label = h("p", {}, "Starting…");
     this.frame(`Moving ${ask.name}`, label, bar, h("p", { class: "quiet" }, "Keep the PC on until it finishes. The original is not touched until the copy is checked."));
     try {
@@ -180,7 +180,7 @@ export class MoveWindow {
     this.frame(`Moved ${info.app}. Does it work?`,
       h("p", {}, `${info.app} is now at `, h("b", { class: "path" }, info.dest), info.link ? ". Its old folder is a link to it." : "."),
       steps.length ? h("div", {}, h("p", { class: "lead" }, "Now tell the launcher where it is:"), h("ol", { class: "mv-steps" }, ...steps.map((s) => h("li", {}, s)))) : h("p", {}, `Open ${info.app} the way you always do and check it works.`),
-      h("p", { class: "quiet" }, `Until you answer, the old copy (${human(info.bytes)}) waits in Rhizome's holding folder. Home reminds you.`),
+      h("p", { class: "quiet" }, `Until you answer, the old copy (${human(info.bytes)}) waits with the Removed items on its drive. Home reminds you.`),
       this.buttons(
         h("button", { onclick: () => this.close() }, "Later"),
         h("button", { onclick: () => void this.back(info) }, "Move it back"),

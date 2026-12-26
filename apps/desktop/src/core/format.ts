@@ -20,6 +20,8 @@ export interface Mark {
   evidence: ViewEvidence[];
   offered: boolean;
   bytes: number;
+  /** Only files at least this many days old are meant, not the whole folder (D157). */
+  min_age_days?: number;
 }
 
 export interface Owner {
@@ -236,6 +238,7 @@ export function checkView(raw: unknown): ViewData {
       if (!CONFIDENCES.includes(c)) fail(`mark ${i} has an unknown confidence`);
       out.confidence = c as Mark["confidence"];
     }
+    if (m.min_age_days !== undefined) out.min_age_days = int(m.min_age_days, `mark ${i} age limit`, 1, 3650);
     return out;
   });
   const created = typeof raw.created_unix === "number" && Number.isFinite(raw.created_unix) && raw.created_unix > 0 ? raw.created_unix : undefined;
