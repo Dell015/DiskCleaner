@@ -8,19 +8,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use dc_quarantine::{Engine, Group, Guard, Item, Ops, Places, RealOps, State};
+use dc_quarantine::{Engine, Group, Guard, Item, MoveOps, Ops, Places, RealOps, State};
 
-/// A link to a folder. On Windows this needs Developer Mode or administrator rights; without
-/// them the link parts of a test are skipped (the rest still runs).
-fn link_dir(target: &Path, link: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_dir(target, link).is_ok()
-    }
+/// A link to a folder: a junction on Windows, which any user can make, a symbolic link elsewhere.
+/// Never skipped: a test that could not make its link passed here while it failed on Linux (D166).
+fn link_dir(target: &Path, link: &Path) {
+    RealOps.make_link(link, target).unwrap();
 }
 
 struct Here(PathBuf);
@@ -240,15 +233,9 @@ fn removing_moves_into_holding_and_restoring_puts_everything_back() {
 fn consent_protection_and_odd_items_are_skipped_and_left_alone() {
     let w = world();
     let before = snapshot(&w.disk);
-    let links = link_dir(&w.disk.join("Docs"), &w.disk.join("link-to-docs"));
+    link_dir(&w.disk.join("Docs"), &w.disk.join("link-to-docs"));
     std::fs::create_dir_all(w.disk.join("HasLink")).unwrap();
-    let links = links && link_dir(&w.disk.join("Docs"), &w.disk.join("HasLink/inner"));
-    if !links {
-        eprintln!(
-            "links cannot be made here (Windows without Developer Mode): link checks skipped"
-        );
-        let _ = std::fs::remove_dir(w.disk.join("HasLink"));
-    }
+    link_dir(&w.disk.join("Docs"), &w.disk.join("HasLink/inner"));
     let places = Here(w.holding.clone());
     let e = Engine::new(w.data.clone(), &places, &NameGuard, &RealOps);
     let out = e.remove(
@@ -280,11 +267,9 @@ fn consent_protection_and_odd_items_are_skipped_and_left_alone() {
     assert!(why(0).contains("not ticked"));
     assert!(why(1).contains("not confirmed"));
     assert!(why(2).contains("protected"));
-    if links {
-        assert!(why(3).contains("link"));
-        assert!(why(4).contains("contains a link"));
-        assert!(why(5).contains("link"));
-    }
+    assert!(why(3).contains("link"));
+    assert!(why(4).contains("contains a link"));
+    assert!(why(5).contains("link"));
     assert!(why(6).contains("not there"));
     assert!(why(7).contains("full path") || why(7).contains("Rhizome's own"));
     assert!(why(8).contains("full path"));
@@ -439,10 +424,7 @@ fn emptying_refuses_when_the_items_folder_was_swapped_for_a_link() {
     let items = w.holding.join(&out.id).join("items");
     let moved_away = w.holding.join("elsewhere");
     std::fs::rename(&items, &moved_away).unwrap();
-    if !link_dir(&w.disk.join("Docs"), &items) {
-        eprintln!("links cannot be made here: test skipped");
-        return;
-    }
+    link_dir(&w.disk.join("Docs"), &items);
     assert!(e.empty(&out.id).unwrap_err().contains("link"));
     assert!(
         w.disk.join("Docs/report.docx").exists(),
@@ -923,10 +905,7 @@ fn restoring_never_makes_folders_inside_a_link() {
     std::fs::rename(w.disk.join("Cache"), w.disk.join("Cache-moved")).unwrap();
     let target = w.disk.join("Elsewhere");
     std::fs::create_dir_all(&target).unwrap();
-    if !link_dir(&target, &w.disk.join("Cache")) {
-        eprintln!("links cannot be made here: test skipped");
-        return;
-    }
+    link_dir(&target, &w.disk.join("Cache"));
     let back = e.restore(&out.id, None);
     assert!(back.back.is_empty());
     assert!(back.problems[0].why.contains("link"));
@@ -943,10 +922,7 @@ fn a_holding_folder_that_is_a_link_is_refused() {
     let before = snapshot(&w.disk);
     let target = w.disk.parent().unwrap().join("elsewhere");
     std::fs::create_dir_all(&target).unwrap();
-    if !link_dir(&target, &w.holding) {
-        eprintln!("links cannot be made here: test skipped");
-        return;
-    }
+    link_dir(&target, &w.holding);
     let places = Here(w.holding.clone());
     let e = Engine::new(w.data.clone(), &places, &NameGuard, &RealOps);
     let out = e.remove(&[item(w.disk.join("Cache"), Group::Safe)], |_, _| {});
@@ -978,7 +954,7 @@ impl Ops for SwapSlot {
             .is_some_and(|n| n == "items")
         {
             std::fs::remove_dir(path)?;
-            assert!(link_dir(&self.0, path));
+            link_dir(&self.0, path);
         }
         Ok(())
     }
@@ -1000,10 +976,6 @@ fn a_slot_swapped_for_a_link_before_the_move_is_refused() {
     let before = snapshot(&w.disk);
     let target = w.disk.parent().unwrap().join("elsewhere");
     std::fs::create_dir_all(&target).unwrap();
-    if !link_dir(&target, &w.disk.parent().unwrap().join("can-link")) {
-        eprintln!("links cannot be made here: test skipped");
-        return;
-    }
     let places = Here(w.holding.clone());
     let ops = SwapSlot(target.clone());
     let e = Engine::new(w.data.clone(), &places, &NameGuard, &ops);
@@ -1072,19 +1044,20 @@ fn a_failed_automatic_emptying_is_logged() {
     let places = Here(w.holding.clone());
     let e = Engine::new(w.data.clone(), &places, &NameGuard, &RealOps);
     let out = e.remove(&[item(w.disk.join("Cache"), Group::Safe)], |_, _| {});
-    // Someone swapped the items folder for a link: emptying must refuse, and say so.
+    let created = e.cleanups()[0].created;
+    // Someone swapped the items folder for a link: emptying must refuse, and say so. (It is not
+    // listed any more either, D163.)
     let items = w.holding.join(&out.id).join("items");
     let away = w.disk.parent().unwrap().join("moved-away");
     std::fs::rename(&items, &away).unwrap();
-    if !link_dir(&away, &items) {
-        eprintln!("links cannot be made here: test skipped");
-        return;
-    }
-    let created = e.cleanups()[0].created;
+    link_dir(&away, &items);
     let before = snapshot(&away);
+    let log = || std::fs::read_to_string(w.data.join("cleaning-log.jsonl")).unwrap();
+    assert!(e.empty_expired(30, created + 29 * 86_400).is_empty());
+    assert!(!log().contains("empty-failed"), "not before its time");
     assert!(e.empty_expired(30, created + 31 * 86_400).is_empty());
     assert_eq!(snapshot(&away), before, "nothing deleted");
-    let log = std::fs::read_to_string(w.data.join("cleaning-log.jsonl")).unwrap();
+    let log = log();
     let line = log
         .lines()
         .find(|l| l.contains("\"empty-failed\""))

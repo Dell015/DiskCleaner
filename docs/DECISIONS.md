@@ -239,3 +239,6 @@ Report findings as: severity, file:line, what is wrong, a concrete failing scena
   - The page is told by the live scan: `made` on an entry (only when later than the last change, and in the last 90 days, `PUT_HERE_DAYS`; a test checks that no rule has a longer limit), and `linked` in the summary (first names of hard-linked files, known only when the scan is done). Saved scans opened again do not carry `made`, so their sums can include such files; removing needs a fresh scan anyway.
   - Something picked inside a finding has no title of its own in the journal; the page then uses its folder or file name.
   - `Restored.renamed` lists what came back under another name.
+- **D166** First GitHub run of this code on Linux (2026-12-26): two removal tests failed there. On Windows they had skipped themselves, because a symbolic link needs Developer Mode.
+  - Since D163 a cleanup whose folder was swapped for a link is not listed. That stays. But emptying or putting it back only said "there is no such cleanup", and automatic emptying left no line in the log. Both now name the link (`Engine::not_listed`, `expired_but_swapped`). Nothing behind the link is read, moved or deleted, before or after this change.
+  - The link tests of the engine use a junction on Windows, which any user can make, so they always run.

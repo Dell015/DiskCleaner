@@ -340,14 +340,34 @@ struct Part {
     known: BTreeSet<u32>,
 }
 
+/// The link that stands where a cleanup's own folder, its journal or its `items` folder should be,
+/// if there is one. Looks at those names only, outermost first, never at what is behind a link.
+fn link_in_part(root: &Path, id: &str) -> Option<PathBuf> {
+    let dir = root.join(id);
+    if check::link_above(&dir) {
+        return None; // the holding folder itself: `missing_roots` reports that one
+    }
+    let (journal, items) = (dir.join("journal.jsonl"), dir.join("items"));
+    [dir, journal, items]
+        .into_iter()
+        .find(|p| std::fs::symlink_metadata(p).is_ok_and(|m| check::is_link(&m)))
+}
+
+/// Is a cleanup that started at `created` past its time at `now_secs`? Never before the time the
+/// person was told, and never when the start is unknown (0) or later than now (a wrong clock).
+fn time_is_over(created: i64, keep_days: Option<u32>, days: u32, now_secs: i64) -> bool {
+    created > 0
+        && created <= now_secs
+        && created <= now_secs - i64::from(keep_days.unwrap_or(0).max(days)) * DAY
+}
+
 /// One cleanup's part in one holding folder, read from its journal (and, for steps the journal
 /// does not finish, from the disk).
 fn read_part(root: &Path, id: &str) -> Option<Part> {
     let dir = root.join(id);
     let journal_path = dir.join("journal.jsonl");
     // Links are not followed, not even for looking (D163).
-    let linked = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| check::is_link(&m));
-    if check::link_above(&journal_path) || linked(&journal_path) || linked(&dir.join("items")) {
+    if check::link_above(&journal_path) || link_in_part(root, id).is_some() {
         return None;
     }
     let lines = journal::read(&journal_path);
@@ -1162,6 +1182,53 @@ impl<'a> Engine<'a> {
         list
     }
 
+    /// Why a cleanup is not in [`Engine::cleanups`]: a link stands in its place, or there is none.
+    fn not_listed(&self, id: &str) -> String {
+        self.roots()
+            .iter()
+            .filter(|_| !id.is_empty() && !id.contains(['/', '\\', '.']))
+            .find_map(|root| link_in_part(root, id))
+            .map_or_else(
+                || "there is no such cleanup".to_owned(),
+                |link| format!("{} is a link now; nothing was changed", link.display()),
+            )
+    }
+
+    /// Cleanups past their time whose `items` folder was swapped for a link: (its folder, why).
+    /// They are not listed, so [`Engine::empty_expired`] would pass over them without a word.
+    fn expired_but_swapped(&self, days: u32, now_secs: i64) -> Vec<(PathBuf, String)> {
+        let mut out = Vec::new();
+        for root in self.roots() {
+            if check::link_above(&root)
+                || std::fs::symlink_metadata(&root).map_or(true, |m| check::is_link(&m))
+            {
+                continue;
+            }
+            let Ok(reader) = std::fs::read_dir(&root) else {
+                continue;
+            };
+            for entry in reader.flatten() {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                let dir = root.join(&id);
+                let items = dir.join("items");
+                // Only then is the journal itself where it should be, so it can be read.
+                if link_in_part(&root, &id).as_ref() != Some(&items) {
+                    continue;
+                }
+                let lines = journal::read(&dir.join("journal.jsonl"));
+                let over = lines.iter().any(|l| {
+                    matches!(l, Line::Start { time, keep_days }
+                        if time_is_over(*time, *keep_days, days, now_secs))
+                });
+                if over && !lines.iter().any(|l| matches!(l, Line::Emptied { .. })) {
+                    let why = format!("{} is a link now; nothing was deleted", items.display());
+                    out.push((dir, why));
+                }
+            }
+        }
+        out
+    }
+
     /// Why an item may not be put back at its original place by DiskCleaner (it can always be
     /// moved back by hand from the holding folder).
     fn restore_refusal(&self, item: &HeldItem) -> Option<String> {
@@ -1207,7 +1274,7 @@ impl<'a> Engine<'a> {
         let Some(cleanup) = self.cleanups().into_iter().find(|c| c.id == id) else {
             out.problems.push(Skipped {
                 path: PathBuf::from(id),
-                why: "there is no such cleanup".into(),
+                why: self.not_listed(id),
             });
             return out;
         };
@@ -1426,7 +1493,7 @@ impl<'a> Engine<'a> {
             return Err("not a cleanup id".into());
         }
         let Some(cleanup) = self.cleanups().into_iter().find(|c| c.id == id) else {
-            return Err("there is no such cleanup".into());
+            return Err(self.not_listed(id));
         };
         let mut roots: Vec<PathBuf> = cleanup.items.iter().map(|i| i.root.clone()).collect();
         roots.sort();
@@ -1599,9 +1666,7 @@ impl<'a> Engine<'a> {
         self.cleanups()
             .into_iter()
             .filter(|c| {
-                c.created > 0
-                    && c.created <= now_secs
-                    && c.created <= now_secs - i64::from(c.keep_days.unwrap_or(0).max(days)) * DAY
+                time_is_over(c.created, c.keep_days, days, now_secs)
                     && c.items.iter().any(|i| i.state == State::Held)
                     && !c.never_expires
             })
@@ -1613,6 +1678,9 @@ impl<'a> Engine<'a> {
         let Ok(_lock) = self.lock() else {
             return Vec::new();
         };
+        for (folder, why) in self.expired_but_swapped(days, now_secs) {
+            self.log("empty-failed", &folder, 0, &why);
+        }
         self.expired(days, now_secs)
             .into_iter()
             .filter_map(|c| match self.empty_locked(&c.id) {
