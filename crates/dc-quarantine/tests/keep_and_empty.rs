@@ -664,11 +664,24 @@ fn a_link_anywhere_in_the_holding_folder_is_not_followed() {
         };
         let away = w.disk.join("away");
         RealOps.rename(&at, &away).unwrap();
+        let inside = || std::fs::read_dir(&away).unwrap().count();
+        let before = inside();
         RealOps.make_link(&at, &away).unwrap();
         assert!(e.cleanups().is_empty(), "linked: {part:?}");
         assert_eq!(e.missing_roots().len(), usize::from(part.is_empty()));
-        assert!(e.empty(&out.id).is_err());
-        assert!(e.restore(&out.id, None).back.is_empty());
+        let refused = e.empty(&out.id).unwrap_err();
+        let back = e.restore(&out.id, None);
+        assert!(back.back.is_empty());
+        // Not listed, but not silent either: it says what stands in the way (D166).
+        if matches!(part, "id" | "items") {
+            assert!(refused.contains("is a link"), "{refused}");
+            assert!(back.problems[0].why.contains("is a link"));
+        }
+        assert_eq!(
+            inside(),
+            before,
+            "nothing behind the link changed: {part:?}"
+        );
     }
 }
 

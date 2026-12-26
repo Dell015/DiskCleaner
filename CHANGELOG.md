@@ -33,6 +33,10 @@
 - Details say why a size can differ from File Explorer.
 - The « in the folder path opens a list of the hidden folders.
 
+### Found by GitHub's checks (D166)
+- If the folder of something you removed is swapped for a link, Rhizome says so when you try to delete it or put it back,
+  and writes it in its log. Before, it only said that there was no such clean-up. It never touched what the link led to.
+
 ### Found by trying the real app (D165)
 - "Older than 7 days" now means changed *and* put there that long ago. Files unpacked or copied today keep their old
   "last changed" date, so a running installer's files in Temp could count as old.
