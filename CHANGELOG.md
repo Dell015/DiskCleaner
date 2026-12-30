@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+Nothing yet.
+
+## 0.1.0 - 2026-12-26
+The first version. Rhizome shows what uses the space on your drive and which app it belongs to, finds what uninstalled
+apps left behind, and lets you remove what you pick. Removed things can be put back for 30 days, unless you choose to
+delete them for good. It is an early version for 64-bit Windows 11, and its downloads are not signed yet.
+
 ### Ready for a first release (D162)
 - The README says how to install Rhizome, what to do if Windows warns you, and how to check a download. Its safety and privacy claims were checked against the code and corrected.
 - Release files get plain names, a release cannot be built from code that failed a check, and Vite is updated to 7.3.8 (a known security hole in 7.3.7).
@@ -34,8 +41,9 @@
 - The « in the folder path opens a list of the hidden folders.
 
 ### Found by GitHub's checks (D166)
-- If the folder of something you removed is swapped for a link, Rhizome says so when you try to delete it or put it back,
-  and writes it in its log. Before, it only said that there was no such clean-up. It never touched what the link led to.
+- If the folder of something you removed is swapped for a link, Rhizome says so when you try to delete it or put it back.
+  Before, it only said that there was no such clean-up. When its time is over and it cannot be emptied because of such a
+  link, the log says so in most cases. Rhizome never touched what the link led to.
 
 ### Found by trying the real app (D165)
 - "Older than 7 days" now means changed *and* put there that long ago. Files unpacked or copied today keep their old

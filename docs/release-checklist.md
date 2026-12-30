@@ -22,7 +22,7 @@ desktop app (only `dc --version` and saved scan files show the one in `Cargo.tom
 - [ ] Private problem reports are switched on: GitHub, Settings, Security, "Private vulnerability
       reporting". `SAFETY.md` asks people to use it, and it was off on 2026-12-25.
 - [ ] Two-factor sign-in is on for your GitHub account.
-- [ ] In `CHANGELOG.md`, "Unreleased" is renamed to "0.1.0" with the date.
+- [ ] In `CHANGELOG.md`, the date next to "0.1.0" is the day you publish.
 
 ## 2. Make a trial build
 
