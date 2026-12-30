@@ -11,6 +11,7 @@ delete them for good. It is an early version for 64-bit Windows 11, and its down
 ### Ready for a first release (D162)
 - The README says how to install Rhizome, what to do if Windows warns you, and how to check a download. Its safety and privacy claims were checked against the code and corrected.
 - Release files get plain names, a release cannot be built from code that failed a check, and Vite is updated to 7.3.8 (a known security hole in 7.3.7).
+- `field-offset` is updated to 0.3.8, because its maker withdrew the older versions. Only the Linux build uses it; the Windows app does not contain it.
 
 ### "Older than 7 days" leaves newer files alone (D157)
 - Fixed (critical): clean-ups that say "older than N days" (your Temp folder, crash dumps, logs, Steam's unfinished downloads: 33 rules) moved the whole folder, newer files included. Now only files past the limit go, each one checked again right before it moves; newer files stay where they are.
